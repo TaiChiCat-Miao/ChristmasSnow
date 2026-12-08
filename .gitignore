@@ -1,0 +1,7 @@
+# 编译产物（建议通过 GitHub Releases 发布）
+*.exe
+*.pdb
+
+# 非本项目文件
+ouroboros-snake.html
+winter_wallpaper.png
