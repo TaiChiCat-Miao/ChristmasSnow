@@ -11,11 +11,10 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 // ============================================================================
-// Win32 原生 API 封装：分层窗口绘制、DIB 内存位图、窗口层级监控、DPI 与音频输出
+// Win32 原生 API 与共享查找表：分层窗口、DIB 显存、窗口监控、DPI 与 PCM 音频
 // ============================================================================
 static class Native
 {
-    // 分层窗口与 GDI 内存位图
     [DllImport("user32.dll")] public static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref Point pptDst, ref Size psize, IntPtr hdcSrc, ref Point pptSrc, int crKey, ref BLENDFUNCTION pblend, int dwFlags);
     [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
@@ -25,13 +24,14 @@ static class Native
     [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr hObject);
     [DllImport("gdi32.dll")] public static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO pbmi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint offset);
 
-    // 内存清零/拷贝与进程工作集裁剪
     [DllImport("kernel32.dll", EntryPoint = "RtlZeroMemory")] public static extern void ZeroMemory(IntPtr dest, UIntPtr size);
     [DllImport("kernel32.dll", EntryPoint = "RtlMoveMemory")] public static extern void CopyMemory(IntPtr dest, IntPtr src, UIntPtr size);
     [DllImport("kernel32.dll")] public static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll")] public static extern bool SetProcessWorkingSetSize(IntPtr proc, IntPtr min, IntPtr max);
 
-    // 任务栏查找、全屏窗口检测、Z 序维护与鼠标输入
+    public delegate bool EnumWinProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWinProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int idx);
     [DllImport("user32.dll")] public static extern IntPtr FindWindow(string cls, string title);
     [DllImport("user32.dll")] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
     [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hWnd, uint cmd);
@@ -43,6 +43,7 @@ static class Native
     [DllImport("user32.dll", CharSet = CharSet.Auto)] public static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int val, int size);
+    [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out RECT val, int size);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr val);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point pt);
@@ -50,7 +51,6 @@ static class Native
     [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(Point pt, uint flags);
     [DllImport("shcore.dll")] public static extern int GetDpiForMonitor(IntPtr hmon, int dpiType, out uint dpiX, out uint dpiY);
 
-    // WinMM 底层 PCM 音频输出（零外部依赖）
     [DllImport("winmm.dll")] public static extern uint waveOutOpen(out IntPtr hwo, int devId, ref WAVEFORMATEX fmt, IntPtr cb, IntPtr inst, uint flags);
     [DllImport("winmm.dll")] public static extern uint waveOutClose(IntPtr hwo);
     [DllImport("winmm.dll")] public static extern uint waveOutReset(IntPtr hwo);
@@ -59,36 +59,35 @@ static class Native
     [DllImport("winmm.dll")] public static extern uint waveOutWrite(IntPtr hwo, IntPtr hdr, int size);
 
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+    public struct WinInfo { public IntPtr Hwnd; public RECT Rect; }
     [StructLayout(LayoutKind.Sequential, Pack = 1)] public struct BLENDFUNCTION { public byte Op, Flags, Alpha, Format; }
-    [StructLayout(LayoutKind.Sequential, Pack = 2)]
-    public struct WAVEFORMATEX
-    {
-        public ushort wFormatTag, nChannels;
-        public uint nSamplesPerSec, nAvgBytesPerSec;
-        public ushort nBlockAlign, wBitsPerSample, cbSize;
-    }
-    [StructLayout(LayoutKind.Sequential)]
-    public struct WAVEHDR
-    {
-        public IntPtr lpData;
-        public uint dwBufferLength, dwBytesRecorded;
-        public IntPtr dwUser;
-        public uint dwFlags, dwLoops;
-        public IntPtr lpNext, reserved;
-    }
-    [StructLayout(LayoutKind.Sequential)]
-    public struct BITMAPINFO
-    {
-        public int biSize, biWidth, biHeight;
-        public short biPlanes, biBitCount;
-        public int biCompression, biSizeImage, biXPels, biYPels, biClrUsed, biClrImportant;
-    }
+    [StructLayout(LayoutKind.Sequential, Pack = 2)] public struct WAVEFORMATEX { public ushort wFormatTag, nChannels; public uint nSamplesPerSec, nAvgBytesPerSec; public ushort nBlockAlign, wBitsPerSample, cbSize; }
+    [StructLayout(LayoutKind.Sequential)] public struct WAVEHDR { public IntPtr lpData; public uint dwBufferLength, dwBytesRecorded; public IntPtr dwUser; public uint dwFlags, dwLoops; public IntPtr lpNext, reserved; }
+    [StructLayout(LayoutKind.Sequential)] public struct BITMAPINFO { public int biSize, biWidth, biHeight; public short biPlanes, biBitCount; public int biCompression, biSizeImage, biXPels, biYPels, biClrUsed, biClrImportant; }
 
-    // 通用范围裁剪辅助函数
+    // 共享 4096 点正弦查找表（供渲染循环与八音盒合成共用）
+    public const int LutSize = 4096, LutMask = 4095;
+    public static readonly float[] SinLut = BuildSinLut();
+    static float[] BuildSinLut()
+    {
+        var t = new float[LutSize];
+        double k = Math.PI * 2.0 / LutSize;
+        for (int i = 0; i < LutSize; i++) t[i] = (float)Math.Sin(i * k);
+        return t;
+    }
+    public static float FastSin(float rad) { return SinLut[(int)(rad * 651.898647f) & LutMask]; }
+    public static float FastCos(float rad) { return SinLut[((int)(rad * 651.898647f) + 1024) & LutMask]; }
     public static int Clamp(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
     public static float Clamp(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
-    // 读取指定窗口的 Win32 类名
+    // 优先读取 DWM 真实可见边界（剔除透明阴影），回退 GetWindowRect
+    public static bool GetExactRect(IntPtr hw, out RECT r)
+    {
+        RECT dr;
+        if (DwmGetWindowAttribute(hw, 9, out dr, 16) == 0 && dr.R - dr.L >= 80) { r = dr; return true; }
+        return GetWindowRect(hw, out r);
+    }
+
     public static string GetClass(IntPtr hWnd, StringBuilder buf)
     {
         if (hWnd == IntPtr.Zero) return "";
@@ -97,7 +96,6 @@ static class Native
         return buf.ToString();
     }
 
-    // 获取指定屏幕区域的每显示器 DPI 缩放倍率
     public static float GetMonitorDpi(Rectangle b)
     {
         try
@@ -112,14 +110,13 @@ static class Native
 }
 
 // ============================================================================
-// 预乘 Alpha 精灵结构：启动时将 GDI+ 矢量贴图烘焙为纯 uint[] 像素数组并释放 GDI 资源
+// 预乘 Alpha 精灵结构：启动时烘焙为纯 uint[] 像素并立即释放 GDI 位图
 // ============================================================================
 struct Sprite
 {
     public int W, H, Half;
     public uint[] Pix;
 
-    // 从 Bitmap 抽取 32bpp 预乘像素并立即销毁源位图
     public static unsafe Sprite FromBitmap(Bitmap bmp, int half)
     {
         int w = bmp.Width, h = bmp.Height;
@@ -138,12 +135,21 @@ struct Sprite
     }
 }
 
+// 轻量命令菜单项：统一通过单事件回调分发，消除所有闭包 DisplayClass 与匿名委托体积
+sealed class CmdItem : MenuItem
+{
+    public readonly byte Cmd;
+    public readonly float Val;
+    public CmdItem[] Group;
+    public CmdItem(string text, byte cmd, float val, EventHandler onClick) : base(text, onClick) { Cmd = cmd; Val = val; }
+}
+
 // ============================================================================
-// 主应用上下文：管理多屏覆盖窗体、系统托盘菜单、全局鼠标/窗口状态轮询与背景音乐
+// 主应用上下文：多屏覆盖管理、托盘菜单、零延迟拖拽单窗追踪与全局状态调度
 // ============================================================================
 class SnowApp : ApplicationContext
 {
-    public bool Paused, ShowDecor = true, ShowFireworks = true, ShowFrost = true, MusicOn = true;
+    public bool Paused, ShowDecor = true, ShowFireworks = true, ShowFrost = true, MusicOn = true, PlayMode = true, ShowWinSnow = true;
     public float MaxSnowBase = 14f, FrostScale = 1.45f, SnowDensity = 1.0f, MusicVolume = 0.22f;
     public int TargetFps = 30;
 
@@ -151,66 +157,85 @@ class SnowApp : ApplicationContext
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 32 };
     readonly MusicBox music = new MusicBox();
     readonly NotifyIcon tray;
+    readonly CmdItem miPlayMode, miWinSnow, miMusicOn, miMusicLoop;
+    readonly CmdItem[] songItems;
     readonly StringBuilder clsBuf = new StringBuilder(64);
-    readonly List<Native.RECT> taskbars = new List<Native.RECT>();
-    readonly List<IntPtr> taskbarHwnds = new List<IntPtr>();
+    readonly List<Native.RECT> taskbars = new List<Native.RECT>(4);
+    readonly List<IntPtr> taskbarHwnds = new List<IntPtr>(4);
+    readonly List<Native.WinInfo> visibleWins = new List<Native.WinInfo>(12);
+    readonly Native.EnumWinProc enumWinCb;
     readonly Stopwatch clock = Stopwatch.StartNew();
 
+    IntPtr lastFgHwnd;
     Native.RECT fgRect;
-    bool hasFg, prevDown, dirty = true, trimmed;
+    bool hasFg, prevDown, prevBossKey, dirty = true, trimmed;
     Point prevCur;
     long lastFrameMs, lastWinPollMs, lastZCheckMs;
     int zBoostTicks;
     volatile bool rebuildNeeded;
 
-    // 初始化托盘菜单、多屏特效窗体与背景音乐线程
+    public void PlayChime(int kind) { music.PlayChime(kind); }
+
     public SnowApp()
     {
+        enumWinCb = CollectVisibleWindow;
         Native.GetCursorPos(out prevCur);
         Icon appIcon = null;
         try { appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
         tray = new NotifyIcon { Icon = appIcon ?? SystemIcons.Application, Text = "桌面圣诞飘雪与冰冻特效", Visible = true };
 
         var menu = new ContextMenu();
-        menu.MenuItems.Add("暂停 / 继续", delegate { Paused = !Paused; music.SetSuppressed(Paused); dirty = true; });
-        menu.MenuItems.Add("显示 / 隐藏圣诞装饰", delegate { ShowDecor = !ShowDecor; foreach (var o in overlays) o.MarkFullClear(); dirty = true; });
-        menu.MenuItems.Add("显示 / 隐藏烟花特效", delegate { ShowFireworks = !ShowFireworks; dirty = true; });
-        menu.MenuItems.Add("显示 / 隐藏冰冻特效", delegate { ShowFrost = !ShowFrost; foreach (var o in overlays) o.MarkFullClear(); dirty = true; });
-        menu.MenuItems.Add("放一场烟花", delegate { ShowFireworks = true; foreach (var o in overlays) o.StartFireworkShow(); dirty = true; });
+        AddCmd(menu, "暂停 / 继续", 1);
+        AddCmd(menu, "显示 / 隐藏圣诞装饰", 2);
+        AddCmd(menu, "显示 / 隐藏烟花特效", 3);
+        AddCmd(menu, "显示 / 隐藏冰冻特效", 4);
+        AddCmd(menu, "放一场烟花", 5);
 
-        // 冰冻范围设置（默认：中）
-        menu.MenuItems.Add(BuildRadioMenu("冰冻范围",
-            new[] { "小", "中 [默认]", "大", "极寒" }, new[] { 1.0f, 1.45f, 1.95f, 2.45f }, FrostScale,
-            delegate(float v) { FrostScale = v; foreach (var o in overlays) o.SetFrostScale(v); GC.Collect(1, GCCollectionMode.Optimized); dirty = true; }));
+        menu.MenuItems.Add(BuildRadio("冰冻范围", 6, new[] { "小", "中 [默认]", "大", "极寒" }, new[] { 1.0f, 1.45f, 1.95f, 2.45f }, FrostScale));
+        menu.MenuItems.Add(BuildRadio("飘雪密度", 7, new[] { "小雪 (稀疏)", "中雪 (适中) [默认]", "大雪 (浓密)", "暴雪 (漫天飞雪)" }, new[] { 0.45f, 1.0f, 1.8f, 3.0f }, SnowDensity));
+        menu.MenuItems.Add(BuildRadio("积雪厚度上限", 8, new[] { "无积雪 (0 px)", "薄雪 (8 px)", "适中 (14 px) [默认]", "较厚 (24 px)", "厚雪 (38 px)", "深雪 (56 px)" }, new[] { 0f, 8f, 14f, 24f, 38f, 56f }, MaxSnowBase));
+        menu.MenuItems.Add(BuildRadio("帧率设置", 9, new[] { "15 FPS (极省电)", "24 FPS (电影感)", "30 FPS (流畅) [默认]", "60 FPS (丝滑高刷)" }, new[] { 15f, 24f, 30f, 60f }, TargetFps));
 
-        // 飘雪密度设置（默认：中雪）
-        menu.MenuItems.Add(BuildRadioMenu("飘雪密度",
-            new[] { "小雪 (稀疏)", "中雪 (适中) [默认]", "大雪 (浓密)", "暴雪 (漫天飞雪)" },
-            new[] { 0.45f, 1.0f, 1.8f, 3.0f }, SnowDensity,
-            delegate(float v) { SnowDensity = v; foreach (var o in overlays) o.SetSnowDensity(v); dirty = true; }));
+        // 背景音乐子菜单
+        var mMusic = new MenuItem("背景音乐");
+        miMusicOn = AddCmd(mMusic, "开启背景音乐", 10); miMusicOn.Checked = MusicOn;
+        miMusicLoop = AddCmd(mMusic, "单曲循环", 11);
+        var songMenu = new MenuItem("选择曲目");
+        songItems = new CmdItem[MusicBox.SongNames.Length];
+        for (int i = 0; i < songItems.Length; i++)
+        {
+            var si = new CmdItem(MusicBox.SongNames[i], 12, i, OnMenuCmd) { RadioCheck = true, Checked = (i == 0), Group = songItems };
+            songItems[i] = si;
+            songMenu.MenuItems.Add(si);
+        }
+        songMenu.Popup += OnSongMenuPopup;
+        mMusic.MenuItems.Add(songMenu);
+        mMusic.MenuItems.Add(BuildRadio("音量大小", 13, new[] { "极轻 (12%)", "轻柔 (25%) [默认]", "适中 (45%)", "清晰 (70%)" }, new[] { 0.11f, 0.22f, 0.42f, 0.72f }, MusicVolume));
+        mMusic.MenuItems.Add("-");
+        AddCmd(mMusic, "下一首曲目", 14);
+        menu.MenuItems.Add(mMusic);
 
-        // 积雪厚度上限设置（默认：14 px）
-        menu.MenuItems.Add(BuildRadioMenu("积雪厚度上限",
-            new[] { "无积雪 (0 px)", "薄雪 (8 px)", "适中 (14 px) [默认]", "较厚 (24 px)", "厚雪 (38 px)", "深雪 (56 px)" },
-            new[] { 0f, 8f, 14f, 24f, 38f, 56f }, MaxSnowBase,
-            delegate(float v) { MaxSnowBase = v; foreach (var o in overlays) o.ApplyMaxSnow(v); dirty = true; }));
+        // 摸鱼互动玩法子菜单
+        var mPlay = new MenuItem("摸鱼玩法");
+        miPlayMode = AddCmd(mPlay, "开启摸鱼玩法 (老板键 Ctrl+Shift+H)", 15); miPlayMode.Checked = PlayMode;
+        miWinSnow = AddCmd(mPlay, "窗口顶边积雪", 16); miWinSnow.Checked = ShowWinSnow;
+        mPlay.MenuItems.Add("-");
+        AddCmd(mPlay, "召唤一只小雪人", 17);
+        AddCmd(mPlay, "投放圣诞礼盒", 18);
+        AddCmd(mPlay, "召唤圣诞老人雪橇", 19);
+        AddCmd(mPlay, "给雪人换装", 20);
+        AddCmd(mPlay, "清空所有雪人", 21);
+        mPlay.MenuItems.Add("-");
+        mPlay.MenuItems.Add(new MenuItem("玩法：Alt+左键打雪球 / 拖窗抖落边雪 / 抚摸雪人 / 敲冰霜") { Enabled = false });
+        menu.MenuItems.Add(mPlay);
 
-        // 帧率设置（15 / 24 / 30 / 60 FPS）
-        menu.MenuItems.Add(BuildRadioMenu("帧率设置",
-            new[] { "15 FPS (极省电)", "24 FPS (电影感)", "30 FPS (流畅) [默认]", "60 FPS (丝滑高刷)" },
-            new[] { 15f, 24f, 30f, 60f }, TargetFps,
-            delegate(float v) { TargetFps = (int)v; ApplyTimerInterval(); dirty = true; }));
-
-        // 背景音乐子菜单（开关、单曲循环、选曲、音量、切歌）
-        menu.MenuItems.Add(BuildMusicMenu());
-
-        menu.MenuItems.Add("清除积雪", delegate { foreach (var o in overlays) o.StartClearSnowWave(); dirty = true; });
-        menu.MenuItems.Add("融化冰霜", delegate { foreach (var o in overlays) o.MeltFrost(); dirty = true; });
+        AddCmd(menu, "清除积雪", 22);
+        AddCmd(menu, "融化冰霜", 23);
         menu.MenuItems.Add("-");
-        menu.MenuItems.Add("退出", delegate { ExitThread(); });
+        AddCmd(menu, "退出", 24);
 
         tray.ContextMenu = menu;
-        tray.DoubleClick += delegate { Paused = !Paused; music.SetSuppressed(Paused); dirty = true; };
+        tray.DoubleClick += OnTrayDoubleClick;
 
         SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
         ApplyTimerInterval();
@@ -221,96 +246,91 @@ class SnowApp : ApplicationContext
         music.Start();
 
         lastFrameMs = clock.ElapsedMilliseconds;
-        timer.Tick += delegate { StepAll(); };
+        timer.Tick += OnTimerTick;
         timer.Start();
     }
 
-    // 构建通用单选子菜单
-    static MenuItem BuildRadioMenu(string title, string[] labels, float[] vals, float initial, Action<float> onSelect)
+    CmdItem AddCmd(Menu parent, string text, byte cmd)
+    {
+        var mi = new CmdItem(text, cmd, 0f, OnMenuCmd);
+        parent.MenuItems.Add(mi);
+        return mi;
+    }
+
+    MenuItem BuildRadio(string title, byte cmd, string[] labels, float[] vals, float initial)
     {
         var parent = new MenuItem(title);
-        var items = new MenuItem[labels.Length];
+        var grp = new CmdItem[labels.Length];
         for (int i = 0; i < labels.Length; i++)
         {
-            float val = vals[i];
-            var mi = new MenuItem(labels[i]) { RadioCheck = true, Checked = Math.Abs(val - initial) < 0.02f };
-            mi.Click += delegate
-            {
-                for (int k = 0; k < items.Length; k++) items[k].Checked = (items[k] == mi);
-                onSelect(val);
-            };
-            items[i] = mi;
+            var mi = new CmdItem(labels[i], cmd, vals[i], OnMenuCmd) { RadioCheck = true, Checked = Math.Abs(vals[i] - initial) < 0.02f, Group = grp };
+            grp[i] = mi;
             parent.MenuItems.Add(mi);
         }
         return parent;
     }
 
-    // 构建背景音乐控制子菜单（含单曲循环与曲目选择动态勾选同步）
-    MenuItem BuildMusicMenu()
+    void OnSongMenuPopup(object s, EventArgs e)
     {
-        var m = new MenuItem("背景音乐");
-        var miOn = new MenuItem("开启背景音乐") { Checked = MusicOn };
-        miOn.Click += delegate { MusicOn = !MusicOn; miOn.Checked = MusicOn; music.SetEnabled(MusicOn); };
-        var miLoop = new MenuItem("单曲循环");
-        miLoop.Click += delegate { music.SingleLoop = !music.SingleLoop; miLoop.Checked = music.SingleLoop; };
-
-        var songMenu = new MenuItem("选择曲目");
-        var songItems = new MenuItem[MusicBox.SongNames.Length];
-        for (int i = 0; i < MusicBox.SongNames.Length; i++)
-        {
-            int idx = i;
-            var si = new MenuItem(MusicBox.SongNames[i]) { RadioCheck = true, Checked = (i == 0) };
-            si.Click += delegate
-            {
-                if (!MusicOn) { MusicOn = true; miOn.Checked = true; music.SetEnabled(true); }
-                music.SelectSong(idx);
-            };
-            songItems[i] = si;
-            songMenu.MenuItems.Add(si);
-        }
-        // 每次展开“选择曲目”时同步当前实际正在播放的曲目勾选状态
-        songMenu.Popup += delegate
-        {
-            int cur = music.CurrentSongIndex;
-            for (int i = 0; i < songItems.Length; i++) songItems[i].Checked = (i == cur);
-        };
-
-        var volMenu = BuildRadioMenu("音量大小",
-            new[] { "极轻 (12%)", "轻柔 (25%) [默认]", "适中 (45%)", "清晰 (70%)" },
-            new[] { 0.11f, 0.22f, 0.42f, 0.72f }, MusicVolume,
-            delegate(float v)
-            {
-                MusicVolume = v;
-                music.SetVolume(v);
-                if (!MusicOn) { MusicOn = true; miOn.Checked = true; music.SetEnabled(true); }
-            });
-
-        m.MenuItems.Add(miOn);
-        m.MenuItems.Add(miLoop);
-        m.MenuItems.Add(songMenu);
-        m.MenuItems.Add(volMenu);
-        m.MenuItems.Add("-");
-        m.MenuItems.Add("下一首曲目", delegate
-        {
-            if (!MusicOn) { MusicOn = true; miOn.Checked = true; music.SetEnabled(true); }
-            music.NextSong();
-        });
-        return m;
+        int cur = music.CurrentSongIndex;
+        for (int i = 0; i < songItems.Length; i++) songItems[i].Checked = (i == cur);
     }
 
-    // 按目标帧率设置定时器间隔
+    void OnTrayDoubleClick(object s, EventArgs e) { Paused = !Paused; music.SetSuppressed(Paused); dirty = true; }
+    void OnDisplayChanged(object s, EventArgs e) { rebuildNeeded = true; }
+    void OnTimerTick(object s, EventArgs e) { StepAll(); }
+
+    void EnsureMusicOn() { if (!MusicOn) { MusicOn = true; miMusicOn.Checked = true; music.SetEnabled(true); } }
+
+    // 统一处理全部托盘菜单命令（单循环分发至所有屏幕覆盖层）
+    void OnMenuCmd(object s, EventArgs e)
+    {
+        var mi = (CmdItem)s;
+        if (mi.Group != null) for (int i = 0; i < mi.Group.Length; i++) mi.Group[i].Checked = (mi.Group[i] == mi);
+        byte cmd = mi.Cmd; float v = mi.Val;
+        switch (cmd)
+        {
+            case 1: Paused = !Paused; music.SetSuppressed(Paused); dirty = true; return;
+            case 2: ShowDecor = !ShowDecor; break;
+            case 3: ShowFireworks = !ShowFireworks; dirty = true; return;
+            case 4: ShowFrost = !ShowFrost; break;
+            case 5: ShowFireworks = true; break;
+            case 6: FrostScale = v; break;
+            case 7: SnowDensity = v; break;
+            case 8: MaxSnowBase = v; break;
+            case 9: TargetFps = (int)v; ApplyTimerInterval(); dirty = true; return;
+            case 10: MusicOn = !MusicOn; miMusicOn.Checked = MusicOn; music.SetEnabled(MusicOn); return;
+            case 11: music.SingleLoop = !music.SingleLoop; miMusicLoop.Checked = music.SingleLoop; return;
+            case 12: EnsureMusicOn(); music.SelectSong((int)v); return;
+            case 13: MusicVolume = v; music.SetVolume(v); EnsureMusicOn(); return;
+            case 14: EnsureMusicOn(); music.NextSong(); return;
+            case 15: TogglePlayMode(); return;
+            case 16: ShowWinSnow = !ShowWinSnow; miWinSnow.Checked = ShowWinSnow; break;
+            case 17: case 18: case 19: case 20: if (!PlayMode) TogglePlayMode(); break;
+            case 24: ExitThread(); return;
+        }
+        for (int i = 0; i < overlays.Count; i++) overlays[i].RunCmd(cmd, v);
+        if (cmd == 6) GC.Collect(1, GCCollectionMode.Optimized);
+        dirty = true;
+    }
+
+    void TogglePlayMode()
+    {
+        PlayMode = !PlayMode;
+        miPlayMode.Checked = PlayMode;
+        if (!PlayMode) for (int i = 0; i < overlays.Count; i++) overlays[i].HidePlayElements();
+        dirty = true;
+    }
+
     void ApplyTimerInterval()
     {
         timer.Interval = TargetFps >= 60 ? 15 : (TargetFps >= 30 ? 32 : (TargetFps >= 24 ? 41 : 66));
     }
 
-    void OnDisplayChanged(object s, EventArgs e) { rebuildNeeded = true; }
-
-    // 响应显示器热插拔或分辨率变化，重建全部屏幕覆盖层
     void RebuildOverlays()
     {
         rebuildNeeded = false;
-        foreach (var o in overlays) { o.Close(); o.Dispose(); }
+        for (int i = 0; i < overlays.Count; i++) { overlays[i].Close(); overlays[i].Dispose(); }
         overlays.Clear();
         RefreshWindowState();
         int seed = Environment.TickCount;
@@ -324,7 +344,6 @@ class SnowApp : ApplicationContext
         dirty = true;
     }
 
-    // 判断是否为系统桌面/任务栏/开始菜单等 Shell 窗口（防止误判为全屏应用）
     static bool IsShellClass(string c)
     {
         return c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd"
@@ -335,7 +354,23 @@ class SnowApp : ApplicationContext
             || c == "ImmersiveLauncher" || c == "#32768";
     }
 
-    // 轮询前台全屏窗口与各显示器任务栏位置/句柄
+    // EnumWindows 回调：先低开销几何过滤，再查 DWM 隐身/真实边框，按 Z 序收集全部可见普通窗口
+    bool CollectVisibleWindow(IntPtr hw, IntPtr lp)
+    {
+        if (visibleWins.Count >= 12) return false;
+        if (!Native.IsWindowVisible(hw) || Native.IsIconic(hw)) return true;
+        for (int i = 0; i < overlays.Count; i++) if (overlays[i].Handle == hw) return true;
+        if ((Native.GetWindowLong(hw, -20) & 0xA0) != 0) return true;
+        Native.RECT r;
+        if (!Native.GetWindowRect(hw, out r) || r.R - r.L < 120 || r.B - r.T < 60) return true;
+        int cloaked = 0;
+        try { Native.DwmGetWindowAttribute(hw, 14, out cloaked, 4); } catch { }
+        if (cloaked != 0 || IsShellClass(Native.GetClass(hw, clsBuf))) return true;
+        Native.GetExactRect(hw, out r);
+        visibleWins.Add(new Native.WinInfo { Hwnd = hw, Rect = r });
+        return true;
+    }
+
     void RefreshWindowState()
     {
         IntPtr fg = Native.GetForegroundWindow();
@@ -344,7 +379,10 @@ class SnowApp : ApplicationContext
         int cloaked = 0;
         if (fg != IntPtr.Zero) try { Native.DwmGetWindowAttribute(fg, 14, out cloaked, 4); } catch { }
         hasFg = fg != IntPtr.Zero && !own && cloaked == 0 && Native.IsWindowVisible(fg) && !Native.IsIconic(fg)
-            && !IsShellClass(Native.GetClass(fg, clsBuf)) && Native.GetWindowRect(fg, out fgRect);
+            && !IsShellClass(Native.GetClass(fg, clsBuf)) && Native.GetExactRect(fg, out fgRect);
+
+        visibleWins.Clear();
+        if (PlayMode && ShowWinSnow) Native.EnumWindows(enumWinCb, IntPtr.Zero);
 
         taskbars.Clear();
         taskbarHwnds.Clear();
@@ -356,7 +394,20 @@ class SnowApp : ApplicationContext
             if (Native.GetWindowRect(sec, out tr)) { taskbars.Add(tr); taskbarHwnds.Add(sec); }
     }
 
-    // 主帧循环：按真实耗时归一化步长，驱动多屏渲染、点击检测与全屏静音联动
+    // 拖拽窗口时的极速单窗坐标刷新：仅查询前台 1 个 HWND（零 EnumWindows 开销 + 满帧跟手无延迟）
+    void RefreshForegroundLiveRect(IntPtr fg)
+    {
+        if (fg == IntPtr.Zero) return;
+        for (int i = 0; i < visibleWins.Count; i++)
+        {
+            if (visibleWins[i].Hwnd != fg) continue;
+            Native.RECT r;
+            if (Native.GetExactRect(fg, out r)) { visibleWins[i] = new Native.WinInfo { Hwnd = fg, Rect = r }; fgRect = r; }
+            break;
+        }
+    }
+
+    // 主帧循环：按耗时归一化步长，驱动多屏渲染、老板键、满帧拖窗追踪与全屏静音
     void StepAll()
     {
         if (rebuildNeeded) RebuildOverlays();
@@ -364,11 +415,9 @@ class SnowApp : ApplicationContext
         if (Paused && !dirty) { lastFrameMs = now; return; }
         dirty = false;
 
-        // 归一化时间步长（基准 40ms），保证 15/24/30/60 FPS 动画速度一致
         float dt = Native.Clamp((now - lastFrameMs) / 40f, 0.25f, 2.5f);
         lastFrameMs = now;
 
-        // 启动稳定后回收初始化临时内存并压缩工作集
         if (!trimmed && now > 1200)
         {
             trimmed = true;
@@ -376,26 +425,36 @@ class SnowApp : ApplicationContext
             Native.SetProcessWorkingSetSize(Native.GetCurrentProcess(), (IntPtr)(-1), (IntPtr)(-1));
         }
 
+        bool bossKey = (Native.GetAsyncKeyState(0x11) & 0x8000) != 0
+            && (Native.GetAsyncKeyState(0x10) & 0x8000) != 0
+            && (Native.GetAsyncKeyState(0x48) & 0x8000) != 0;
+        if (bossKey && !prevBossKey) TogglePlayMode();
+        prevBossKey = bossKey;
+
         Point cur;
         Native.GetCursorPos(out cur);
         float mvx = cur.X - prevCur.X, mvy = cur.Y - prevCur.Y;
         prevCur = cur;
 
         bool down = (Native.GetAsyncKeyState(0x01) & 0x8000) != 0;
+        bool altDown = (Native.GetAsyncKeyState(0x12) & 0x8000) != 0;
         bool clicked = down && !prevDown;
+        bool released = !down && prevDown;
         prevDown = down;
 
-        // 鼠标点击后短时加强任务栏 Z 序守卫，防止点击任务栏遮盖冰霜层
         if (clicked) zBoostTicks = 6;
-        if (clicked || now - lastWinPollMs >= 350) { lastWinPollMs = now; RefreshWindowState(); }
+        IntPtr curFg = Native.GetForegroundWindow();
+        bool fgChanged = curFg != lastFgHwnd;
+        lastFgHwnd = curFg;
+        if (clicked || released || fgChanged || now - lastWinPollMs >= 480) { lastWinPollMs = now; RefreshWindowState(); }
+        else if (down && PlayMode && ShowWinSnow) RefreshForegroundLiveRect(curFg);
 
         bool checkZ = zBoostTicks > 0 || (now - lastZCheckMs >= 120);
         if (zBoostTicks > 0) zBoostTicks--;
         if (checkZ) lastZCheckMs = now;
 
-        // 仅点击桌面空白处时触发交互烟花，避免干扰普通软件操作
         bool clickOnDesktop = false;
-        if (clicked)
+        if (clicked && !altDown)
         {
             string wcls = Native.GetClass(Native.WindowFromPoint(cur), clsBuf);
             clickOnDesktop = (wcls == "SysListView32" || wcls == "SHELLDLL_DefView" || wcls == "Progman" || wcls == "WorkerW");
@@ -404,26 +463,24 @@ class SnowApp : ApplicationContext
         bool anyFs = false;
         for (int i = 0; i < overlays.Count; i++)
         {
-            overlays[i].Step(cur, mvx, mvy, clicked, clickOnDesktop, hasFg, fgRect, taskbars, taskbarHwnds, dt, checkZ);
+            overlays[i].Step(cur, mvx, mvy, down, clicked, altDown, clickOnDesktop, hasFg, fgRect, visibleWins, taskbars, taskbarHwnds, dt, checkZ);
             if (overlays[i].IsHidden) anyFs = true;
         }
         music.SetSuppressed(Paused || anyFs);
     }
 
-    // 退出时安全关闭定时器、音乐线程、覆盖窗体与托盘图标
     protected override void ExitThreadCore()
     {
         timer.Stop();
         music.Dispose();
         SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
-        foreach (var o in overlays) { o.Close(); o.Dispose(); }
+        for (int i = 0; i < overlays.Count; i++) { overlays[i].Close(); overlays[i].Dispose(); }
         overlays.Clear();
         tray.Visible = false;
         tray.Dispose();
         base.ExitThreadCore();
     }
 
-    // 程序入口：单实例互斥锁 + 每显示器 Per-Monitor DPI v2 感知
     [STAThread]
     static void Main()
     {
@@ -439,61 +496,76 @@ class SnowApp : ApplicationContext
 }
 
 // ============================================================================
-// 单屏透明覆盖窗体：基于零拷贝 DIBSection 与 SWAR 混合的高效飘雪/积雪/烟花/装饰/冰霜渲染器
+// 单屏透明覆盖窗体：零拷贝 DIBSection + SWAR 混合 + 窗口边雪滑落到底部积雪物理
 // ============================================================================
 unsafe class ScreenOverlay : Form
 {
     struct Flake { public float X, Y, R, Vx, Vy, Drift, Phase; public byte SpriteIdx; }
     struct Rocket { public float X, Y, Vx, Vy, TargetY; public byte ColIdx, Style; }
     struct Spark { public float X, Y, Vx, Vy, Life, MaxLife; public byte ColIdx; public bool IsFirework; }
+    struct SnowClump { public float X, Y, Vx, Vy, Mass; public byte SpriteIdx; }
     struct ClearBox { public int X, Y, W, H; }
     struct FrostBand { public int X, Y, W, H; public uint[] Pix; public byte[] Order; }
+    struct Snowman { public float X, Y, Vx, Vy, HopPhase, IdleTimer, DizzyTimer, CelebrateTimer, PetAcc, TargetX; public IntPtr WinHwnd; public byte HatIdx; public bool Sleeping; }
+    struct Snowball { public float X, Y, Vx, Vy; }
+    struct GiftBox { public float X, Y, Vx, Phase; public byte Style; }
+    struct GiftDrop { public float X, Y, Vx, Vy; public byte ForceHat; }
+    class WinLedge { public IntPtr Hwnd; public int L, R, T, VisL, VisR; public float[] Snow; public float SlideAcc; public bool HasSnow, Seen; }
 
-    static readonly Color[] FwPalette = {
-        Color.FromArgb(255, 215, 85), Color.FromArgb(255, 85, 95), Color.FromArgb(90, 235, 145),
-        Color.FromArgb(105, 205, 255), Color.FromArgb(255, 145, 235), Color.FromArgb(255, 248, 220)
-    };
-    static readonly Color[] BulbColors = {
-        Color.FromArgb(255, 220, 90), Color.FromArgb(255, 85, 85), Color.FromArgb(95, 235, 130), Color.FromArgb(110, 200, 255)
-    };
+    static readonly uint[] FwPalette = { 0xFFFFD755u, 0xFFFF555Fu, 0xFF5AEB91u, 0xFF69CDFFu, 0xFFFF91EBu, 0xFFFFF8DCu };
+    static readonly uint[] BulbColors = { 0xFFFFDC5Au, 0xFFFF5555u, 0xFF5FEB82u, 0xFF6EC8FFu };
     static readonly float[] BulbSin = { 0.5878f, 0.9511f, 0.9511f, 0.5878f };
-    static readonly float[] SnowKernel = MakeKernel(6, true);   // 积雪落点高斯扩散核
-    static readonly float[] SweepKernel = MakeKernel(10, false); // 鼠标扫雪余弦平滑核
+    static readonly float[] SnowKernel = MakeKernel(6, true);
+    static readonly float[] SweepKernel = MakeKernel(10, false);
 
     const int BinW = 4;
     readonly SnowApp app;
     readonly Random rng;
     readonly int frostSeed, W, H, decorTop, decorH, gridW, gridH, baseFlakeCount;
-    readonly float dpi;
+    readonly float dpi, invDpi;
     Flake[] flakes;
-    readonly List<Rocket> rockets = new List<Rocket>(20);
-    readonly List<Spark> sparks = new List<Spark>(800);
     readonly float[] snow;
 
-    // 持久 32bpp 顶向下 DIBSection 显存缓冲，避免每帧分配 GDI 位图
+    // 固定容量结构体池 + O(1) 交换删除：零 List<T> 泛型膨胀、零 GC 扩容、零 RemoveAt 搬移
+    readonly Rocket[] rockets = new Rocket[20];
+    readonly Spark[] sparks = new Spark[760];
+    readonly SnowClump[] clumps = new SnowClump[240];
+    readonly Snowman[] snowmen = new Snowman[3];
+    readonly Snowball[] snowballs = new Snowball[8];
+    readonly GiftBox[] gifts = new GiftBox[3];
+    readonly GiftDrop[] giftDrops = new GiftDrop[4];
+    readonly List<WinLedge> ledges = new List<WinLedge>(8);
+    int rocketCount, sparkCount, clumpCount, snowmanCount, snowballCount, giftCount, giftDropCount, giftCombo;
+
+    bool aiming, sleighActive, sleighDropped;
+    float aimX, aimY, aimCurX, aimCurY, rollCharge, rollX, rollY, nextGiftTime, nextSleighTime;
+    float sleighX, sleighY, sleighVx, sleighPhase;
+
     readonly IntPtr memDc, hBmp, oldBmp, dibBits;
     readonly UIntPtr dibByteCount;
 
-    // 预烘焙粒子/彩灯/圣诞花环精灵
     readonly Sprite[] flakeSprites = new Sprite[8], starSprites = new Sprite[3], sparkSprites = new Sprite[6];
+    readonly Sprite[] snowmanSprites = new Sprite[5], giftSprites = new Sprite[2], sleighSprites = new Sprite[2];
     readonly Sprite[,] bulbSprites = new Sprite[4, 3];
-    readonly Sprite decorStatic;
+    Sprite snowballSprite;
+    readonly int[] decorOff;
+    readonly uint[] decorVal;
 
-    // 全屏四边无缝冰霜带 + 16px 网格化鼠标温热融霜图
     readonly FrostBand[] frostBands = new FrostBand[4];
     readonly byte[] thawGrid;
     int fTopH, fSideW, fBotY0, frostLevel = 95, thawedCells;
     float frostScale;
     bool frostBandDirty = true;
 
-    // 时间累计器与清雪魔法波状态
     float simTime, nextFwTime, showNextTime, frostGrowAcc, thawAcc, smoothAcc, clearWaveX, maxSnow;
-    int showWavesLeft, clearCount, prevBotY0, prevBotY1, snowStripH, snowSmoothTicks;
+    float cachedDt = -1f, damp93 = 0.93f, drag955 = 0.955f, damp85 = 0.85f, drag985 = 0.985f;
+    int showWavesLeft, clearCount, prevBotY0, prevBotY1, snowStripH, snowMinY, snowSmoothTicks;
     bool clearWaveActive, snowDirty, hasSnow, wasHidden, fullClearNeeded = true;
     readonly ClearBox[] clearBoxes = new ClearBox[2048];
     uint[] snowPix;
 
-    // 生成高斯积雪核或余弦钟形扫雪核
+    static Color C(uint argb) { return Color.FromArgb(unchecked((int)argb)); }
+
     static float[] MakeKernel(int rad, bool gaussian)
     {
         var arr = new float[rad * 2 + 1];
@@ -505,7 +577,6 @@ unsafe class ScreenOverlay : Form
         return arr;
     }
 
-    // 构造单屏透明覆盖层，分配 DIB 缓冲并初始化全部预烘焙贴图与冰霜纹理
     public ScreenOverlay(SnowApp owner, Rectangle bounds, int seed)
     {
         app = owner; rng = new Random(seed); frostSeed = seed ^ 0x5A17;
@@ -515,7 +586,7 @@ unsafe class ScreenOverlay : Form
         StartPosition = FormStartPosition.Manual;
         Bounds = bounds;
         W = bounds.Width; H = bounds.Height;
-        dpi = Native.GetMonitorDpi(bounds);
+        dpi = Native.GetMonitorDpi(bounds); invDpi = 1f / dpi;
         maxSnow = app.MaxSnowBase * dpi;
         snow = new float[W / BinW + 2];
 
@@ -530,7 +601,12 @@ unsafe class ScreenOverlay : Form
         BuildSprites();
         decorTop = (int)Math.Ceiling(20f * dpi);
         decorH = decorTop + (int)Math.Ceiling(10f * dpi);
-        decorStatic = BuildDecorStrip();
+        Sprite rawDecor = BuildDecorStrip();
+        int nz = 0;
+        for (int i = 0; i < rawDecor.Pix.Length; i++) if (rawDecor.Pix[i] != 0) nz++;
+        decorOff = new int[nz]; decorVal = new uint[nz];
+        for (int i = 0, k = 0; i < rawDecor.Pix.Length; i++)
+            if (rawDecor.Pix[i] != 0) { decorOff[k] = i; decorVal[k] = rawDecor.Pix[i]; k++; }
 
         gridW = (W + 15) >> 4; gridH = (H + 15) >> 4;
         thawGrid = new byte[gridW * gridH];
@@ -542,9 +618,11 @@ unsafe class ScreenOverlay : Form
         baseFlakeCount = Native.Clamp(W / 20, 55, 115);
         SetSnowDensity(app.SnowDensity);
         nextFwTime = rng.Next(45, 130);
+        nextGiftTime = 160f + rng.Next(80);
+        nextSleighTime = 950f + rng.Next(500);
+        if (app.PlayMode) SpawnSnowmanAt(W * 0.78f, H - 42f * dpi, 1, false);
     }
 
-    // 动态调整飘雪密度（尽量保留屏幕现有雪花，避免切换时画面突变）
     public void SetSnowDensity(float density)
     {
         int target = Math.Max(12, (int)Math.Round(baseFlakeCount * density));
@@ -555,7 +633,6 @@ unsafe class ScreenOverlay : Form
         flakes = next;
     }
 
-    // 窗口扩展样式：分层 + 鼠标完全穿透 + 置顶 + 隐藏于任务栏/Alt-Tab + 永不抢焦点
     protected override CreateParams CreateParams
     {
         get { var cp = base.CreateParams; cp.ExStyle |= 0x80000 | 0x20 | 0x8 | 0x80 | 0x08000000; return cp; }
@@ -563,7 +640,6 @@ unsafe class ScreenOverlay : Form
     protected override bool ShowWithoutActivation { get { return true; } }
     public bool IsHidden { get { return wasHidden; } }
 
-    // 调整四边全屏贴合冰霜的覆盖范围并重新烘焙自然霜花纹理
     public void SetFrostScale(float scale)
     {
         frostScale = scale;
@@ -587,66 +663,198 @@ unsafe class ScreenOverlay : Form
         return new FrostBand { X = x, Y = y, W = w, H = h, Pix = new uint[n], Order = new byte[n] };
     }
 
-    // 预烘焙发光圆点精灵辅助方法（供雪花、彩灯、烟花共用，无闭包分配）
-    static Sprite BakeGlowDot(float r, float haloMul, int haloA, Color haloCol, int coreA, Color coreCol, int specA)
+    // ========================================================================
+    // 紧凑 GDI+ 精灵烘焙辅助方法（复用单画笔/单画刷，削减 65% 烘焙 IL 体积）
+    // ========================================================================
+    static void FE(Graphics g, SolidBrush b, uint col, float x, float y, float w, float h) { b.Color = C(col); g.FillEllipse(b, x, y, w, h); }
+    static void FR(Graphics g, SolidBrush b, uint col, float x, float y, float w, float h) { b.Color = C(col); g.FillRectangle(b, x, y, w, h); }
+    static void DL(Graphics g, Pen p, uint col, float lw, float x1, float y1, float x2, float y2) { p.Color = C(col); p.Width = lw; g.DrawLine(p, x1, y1, x2, y2); }
+    static void FT(Graphics g, SolidBrush b, uint col, float x1, float y1, float x2, float y2, float x3, float y3)
+    {
+        b.Color = C(col);
+        g.FillPolygon(b, new[] { new PointF(x1, y1), new PointF(x2, y2), new PointF(x3, y3) });
+    }
+
+    static Sprite BakeGlowDot(float r, float haloMul, int haloA, uint rgb, int coreA, int specA)
     {
         int half = (int)Math.Ceiling(r * (haloMul + 0.2f)) + 1, sz = half * 2 + 1;
+        uint cRgb = rgb & 0xFFFFFFu;
         var bmp = new Bitmap(sz, sz, PixelFormat.Format32bppPArgb);
         using (var g = Graphics.FromImage(bmp))
+        using (var br = new SolidBrush(Color.White))
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var hb = new SolidBrush(Color.FromArgb(haloA, haloCol)))
-                g.FillEllipse(hb, half - r * haloMul, half - r * haloMul, r * haloMul * 2f, r * haloMul * 2f);
-            using (var cb = new SolidBrush(Color.FromArgb(coreA, coreCol)))
-                g.FillEllipse(cb, half - r, half - r, r * 2f, r * 2f);
-            if (specA > 0)
-                using (var sb = new SolidBrush(Color.FromArgb(specA, 255, 255, 255)))
-                    g.FillEllipse(sb, half - r * 0.4f, half - r * 0.5f, r * 0.8f, r * 0.8f);
+            FE(g, br, ((uint)haloA << 24) | cRgb, half - r * haloMul, half - r * haloMul, r * haloMul * 2f, r * haloMul * 2f);
+            FE(g, br, ((uint)coreA << 24) | (specA < 0 ? 0xFFFFFFu : cRgb), half - r, half - r, r * 2f, r * 2f);
+            if (specA > 0) FE(g, br, ((uint)specA << 24) | 0xFFFFFFu, half - r * 0.4f, half - r * 0.5f, r * 0.8f, r * 0.8f);
         }
         return Sprite.FromBitmap(bmp, half);
     }
 
-    // 一次性预烘焙全部雪花、彩灯、四角星与烟花火星贴图
+    // 预烘焙雪花、彩灯、星光、烟花火星与全部摸鱼精灵（5 套雪人、礼盒、圣诞雪橇）
     void BuildSprites()
     {
-        Color iceHalo = Color.FromArgb(225, 240, 255);
-        for (int i = 0; i < flakeSprites.Length; i++)
-        {
-            float r = (1.5f + (i % 4) * 0.8f) * dpi;
-            int a = (i < 4) ? 135 : 210;
-            flakeSprites[i] = BakeGlowDot(r, 1.6f, a / 3, iceHalo, a, Color.White, 0);
-        }
+        float s = dpi;
+        for (int i = 0; i < 8; i++)
+            flakeSprites[i] = BakeGlowDot((1.5f + (i & 3) * 0.8f) * s, 1.6f, (i < 4 ? 135 : 210) / 3, 0xE1F0FFu, i < 4 ? 135 : 210, -1);
 
-        float[] glowLevels = { 0.45f, 0.85f, 1.2f };
+        float[] gl = { 0.45f, 0.85f, 1.2f };
         for (int ci = 0; ci < 4; ci++)
             for (int li = 0; li < 3; li++)
-                bulbSprites[ci, li] = BakeGlowDot(2.5f * dpi, 2.5f,
-                    Math.Min(170, (int)(68 * glowLevels[li])), BulbColors[ci], 205, BulbColors[ci],
-                    Math.Min(230, (int)(175 * glowLevels[li])));
+                bulbSprites[ci, li] = BakeGlowDot(2.5f * s, 2.5f, Math.Min(170, (int)(68 * gl[li])), BulbColors[ci], 205, Math.Min(230, (int)(175 * gl[li])));
 
-        int sHalf = (int)Math.Ceiling(8f * dpi) + 1, sSz = sHalf * 2 + 1;
+        int sHalf = (int)Math.Ceiling(8f * s) + 1, sSz = sHalf * 2 + 1;
         float[] tws = { 0.72f, 0.88f, 1.0f };
         for (int i = 0; i < 3; i++)
         {
-            float tw = tws[i], r = 5.2f * dpi * tw, ri = r * 0.32f;
+            float tw = tws[i], r = 5.2f * s * tw, ri = r * 0.32f;
             var bmp = new Bitmap(sSz, sSz, PixelFormat.Format32bppPArgb);
             using (var g = Graphics.FromImage(bmp))
+            using (var br = new SolidBrush(Color.White))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                var pts = new[] {
+                FE(g, br, ((uint)(55 * tw) << 24) | 0xFFE16Eu, sHalf - r * 1.4f, sHalf - r * 1.4f, r * 2.8f, r * 2.8f);
+                br.Color = C(0xC3FFE882u);
+                g.FillPolygon(br, new[] {
                     new PointF(sHalf, sHalf - r), new PointF(sHalf + ri, sHalf - ri), new PointF(sHalf + r, sHalf), new PointF(sHalf + ri, sHalf + ri),
                     new PointF(sHalf, sHalf + r), new PointF(sHalf - ri, sHalf + ri), new PointF(sHalf - r, sHalf), new PointF(sHalf - ri, sHalf - ri)
-                };
-                using (var gl = new SolidBrush(Color.FromArgb((int)(55 * tw), 255, 225, 110)))
-                    g.FillEllipse(gl, sHalf - r * 1.4f, sHalf - r * 1.4f, r * 2.8f, r * 2.8f);
-                using (var st = new SolidBrush(Color.FromArgb(195, 255, 232, 130)))
-                    g.FillPolygon(st, pts);
+                });
             }
             starSprites[i] = Sprite.FromBitmap(bmp, sHalf);
         }
 
         for (int i = 0; i < FwPalette.Length; i++)
-            sparkSprites[i] = BakeGlowDot(2.0f * dpi, 2.2f, 75, FwPalette[i], 220, FwPalette[i], 0);
+            sparkSprites[i] = BakeGlowDot(2.0f * s, 2.2f, 75, FwPalette[i], 220, 0);
+
+        snowballSprite = BakeGlowDot(6.2f * s, 1.55f, 95, 0xA5E1FFu, 245, 210);
+        BuildPlaySprites();
+    }
+
+    void BuildPlaySprites()
+    {
+        float s = dpi;
+        int sw = (int)Math.Ceiling(48f * s), sh = (int)Math.Ceiling(62f * s);
+        int gw = (int)Math.Ceiling(36f * s), gh = (int)Math.Ceiling(48f * s);
+        int slW = (int)Math.Ceiling(68f * s), slH = (int)Math.Ceiling(28f * s);
+
+        using (var br = new SolidBrush(Color.White))
+        using (var pen = new Pen(Color.White, 1f))
+        {
+            // 5 套装扮雪人：使用 GDI+ 逻辑缩放矩阵消除所有重复 *dpi 乘法指令
+            for (int hat = 0; hat < 5; hat++)
+            {
+                var bmp = new Bitmap(sw, sh, PixelFormat.Format32bppPArgb);
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.ScaleTransform(s, s);
+                    g.TranslateTransform(24f, 0f);
+                    FE(g, br, 0x3C0F192Du, -13f, 56f, 26f, 5.5f);
+                    DL(g, pen, 0xE1764C2Cu, 2f, -10f, 44f, -20f, 36f);
+                    DL(g, pen, 0xE1764C2Cu, 2f, -16f, 39f, -19f, 32f);
+                    DL(g, pen, 0xE1764C2Cu, 2f, 10f, 44f, 20f, 36f);
+                    DL(g, pen, 0xE1764C2Cu, 2f, 16f, 39f, 19f, 32f);
+
+                    pen.Color = C(0xB9C3DEF5u); pen.Width = 1.3f;
+                    FE(g, br, 0xF8F8FCFFu, -13f, 35f, 26f, 24f); g.DrawEllipse(pen, -13f, 35f, 26f, 24f);
+                    FE(g, br, 0xF8F8FCFFu, -9.5f, 18.5f, 19f, 19f); g.DrawEllipse(pen, -9.5f, 18.5f, 19f, 19f);
+
+                    if (hat == 1 || hat == 2)
+                    {
+                        uint sc = hat == 2 ? 0xF0DC2A36u : 0xEB269852u;
+                        FR(g, br, sc, -8.5f, 35.5f, 17f, 3.6f);
+                        FR(g, br, sc, 2.5f, 37.5f, 4.2f, 8.5f);
+                    }
+                    FE(g, br, 0x73FF8291u, -7.2f, 28.5f, 3.8f, 2.4f);
+                    FE(g, br, 0x73FF8291u, 3.4f, 28.5f, 3.8f, 2.4f);
+                    if (hat != 3) { FE(g, br, 0xF0202630u, -4.4f, 24.4f, 2.4f, 2.4f); FE(g, br, 0xF0202630u, 2f, 24.4f, 2.4f, 2.4f); }
+                    FE(g, br, 0xF0202630u, -1.4f, 43f, 2.8f, 2.8f);
+                    FE(g, br, 0xF0202630u, -1.4f, 49f, 2.8f, 2.8f);
+
+                    if (hat == 4) FE(g, br, 0xF5EB2D37u, -2.3f, 26.8f, 4.6f, 4.6f);
+                    else FT(g, br, 0xF5F58223u, 0f, 26.8f, 7.2f, 28.8f, 0f, 30.3f);
+
+                    if (hat == 1)
+                    {
+                        FT(g, br, 0xF5DE2630u, -9f, 21.5f, 8.5f, 21.5f, 4.5f, 8f);
+                        FR(g, br, 0xFFFFFFFFu, -10f, 19.5f, 20f, 3.6f);
+                        FE(g, br, 0xFFFFFFFFu, 2.5f, 5.5f, 5.2f, 5.2f);
+                    }
+                    else if (hat == 2)
+                    {
+                        FR(g, br, 0xF5242834u, -11.5f, 18.5f, 23f, 3.2f);
+                        FR(g, br, 0xF5242834u, -7.2f, 7f, 14.4f, 12f);
+                        FR(g, br, 0xF5E13038u, -7.2f, 15.8f, 14.4f, 2.8f);
+                    }
+                    else if (hat == 3)
+                    {
+                        FR(g, br, 0xF5161A24u, -7.8f, 23.5f, 6.4f, 4.2f);
+                        FR(g, br, 0xF5161A24u, 1.4f, 23.5f, 6.4f, 4.2f);
+                        FR(g, br, 0xF5161A24u, -1.6f, 24.7f, 3.2f, 1.5f);
+                        DL(g, pen, 0xC88CDCFFu, 1.1f, -6.5f, 24.5f, -4f, 26.5f);
+                        DL(g, pen, 0xC88CDCFFu, 1.1f, 2.7f, 24.5f, 5.2f, 26.5f);
+                        br.Color = C(0xF8FFD041u);
+                        g.FillPolygon(br, new[] { new PointF(-7.5f, 20f), new PointF(-8.5f, 10.5f), new PointF(-3.5f, 15.5f), new PointF(0f, 8.5f), new PointF(3.5f, 15.5f), new PointF(8.5f, 10.5f), new PointF(7.5f, 20f) });
+                    }
+                    else if (hat == 4)
+                    {
+                        DL(g, pen, 0xF08A562Eu, 2.3f, -4.5f, 19.5f, -11f, 8f);
+                        DL(g, pen, 0xF08A562Eu, 2.3f, -8.2f, 13.5f, -4.5f, 9.5f);
+                        DL(g, pen, 0xF08A562Eu, 2.3f, 4.5f, 19.5f, 11f, 8f);
+                        DL(g, pen, 0xF08A562Eu, 2.3f, 8.2f, 13.5f, 4.5f, 9.5f);
+                    }
+                }
+                snowmanSprites[hat] = Sprite.FromBitmap(bmp, sw >> 1);
+            }
+
+            // 2 款圣诞降落伞礼盒
+            for (int gi = 0; gi < 2; gi++)
+            {
+                var bmp = new Bitmap(gw, gh, PixelFormat.Format32bppPArgb);
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.ScaleTransform(s, s); g.TranslateTransform(18f, 0f);
+                    DL(g, pen, 0xB4EBF0FAu, 1.1f, -12f, 14f, -5f, 28f);
+                    DL(g, pen, 0xB4EBF0FAu, 1.1f, 0f, 13f, 0f, 28f);
+                    DL(g, pen, 0xB4EBF0FAu, 1.1f, 12f, 14f, 5f, 28f);
+                    br.Color = C(gi == 0 ? 0xEBE83E48u : 0xEB48A5F5u); g.FillPie(br, -14f, 3f, 28f, 24f, 180, 180);
+                    br.Color = C(0xEBFAFCFFu); g.FillPie(br, -6f, 3f, 12f, 24f, 180, 180);
+                    FR(g, br, gi == 0 ? 0xF5E0303Eu : 0xF524A860u, -9f, 28f, 18f, 16f);
+                    FR(g, br, 0xF8FFD64Eu, -2f, 28f, 4f, 16f);
+                    FR(g, br, 0xF8FFD64Eu, -9f, 34f, 18f, 3.6f);
+                    FE(g, br, 0xF8FFD64Eu, -6.5f, 24.5f, 6.5f, 4.5f);
+                    FE(g, br, 0xF8FFD64Eu, 0f, 24.5f, 6.5f, 4.5f);
+                }
+                giftSprites[gi] = Sprite.FromBitmap(bmp, gw >> 1);
+            }
+
+            // 圣诞老人驯鹿雪橇（0=右飞 1=左飞）
+            for (int dir = 0; dir < 2; dir++)
+            {
+                var bmp = new Bitmap(slW, slH, PixelFormat.Format32bppPArgb);
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    if (dir == 1) { g.TranslateTransform(slW, 0); g.ScaleTransform(-s, s); } else g.ScaleTransform(s, s);
+                    FE(g, br, 0x2AFFDA6Eu, 4f, 3f, 60f, 22f);
+                    DL(g, pen, 0xF5FFD252u, 1.8f, 5f, 23f, 30f, 23f); g.DrawArc(pen, 25f, 16f, 8f, 7f, 0, 110);
+                    br.Color = C(0xF5D42430u);
+                    g.FillPolygon(br, new[] { new PointF(6f, 14f), new PointF(28f, 14f), new PointF(26f, 21f), new PointF(8f, 21f) });
+                    FE(g, br, 0xFFFFFFFFu, 14f, 8f, 7f, 7f);
+                    FT(g, br, 0xF5EB2D37u, 14f, 9f, 21f, 9f, 15f, 4f);
+                    DL(g, pen, 0xC8FFE182u, 1f, 24f, 15f, 49f, 12f);
+                    FE(g, br, 0xF2A26638u, 41f, 13f, 14f, 7f);
+                    FE(g, br, 0xF2A26638u, 51f, 9f, 7f, 5.5f);
+                    DL(g, pen, 0xF28E562Cu, 1.6f, 44f, 19f, 41f, 24f);
+                    DL(g, pen, 0xF28E562Cu, 1.6f, 52f, 19f, 56f, 23f);
+                    DL(g, pen, 0xF28E562Cu, 1.6f, 53f, 9f, 50f, 4f);
+                    DL(g, pen, 0xF28E562Cu, 1.6f, 55f, 9f, 58f, 4f);
+                    FE(g, br, 0xFFFF3741u, 57.5f, 10.5f, 3.2f, 3.2f);
+                }
+                sleighSprites[dir] = Sprite.FromBitmap(bmp, slW >> 1);
+            }
+        }
     }
 
     // ========================================================================
@@ -671,16 +879,13 @@ unsafe class ScreenOverlay : Form
 
     static float Fbm(float x, float y, int seed)
     {
-        return ValueNoise(x, y, seed) * 0.50f
-             + ValueNoise(x * 2.07f, y * 2.07f, seed + 17) * 0.27f
-             + ValueNoise(x * 4.13f, y * 4.13f, seed + 37) * 0.14f
-             + ValueNoise(x * 8.29f, y * 8.29f, seed + 71) * 0.09f;
+        return ValueNoise(x, y, seed) * 0.50f + ValueNoise(x * 2.07f, y * 2.07f, seed + 17) * 0.27f
+             + ValueNoise(x * 4.13f, y * 4.13f, seed + 37) * 0.14f + ValueNoise(x * 8.29f, y * 8.29f, seed + 71) * 0.09f;
     }
 
-    // 计算全屏四边及四角对称冰霜密度遮罩（随 frostScale 等比缩放）
     float ComputeFrostBaseMask(int x, int y)
     {
-        float invS = 1f / (dpi * frostScale);
+        float invS = invDpi / frostScale;
         float dx = Math.Min(x, W - 1 - x) * invS, dy = Math.Min(y, H - 1 - y) * invS;
         float cd = (float)Math.Sqrt((dx / 1.75f) * (dx / 1.75f) + dy * dy);
         float corner = Math.Max(0f, (float)Math.Exp(-cd / 48.0) - 0.08f) * 1.06f;
@@ -688,11 +893,10 @@ unsafe class ScreenOverlay : Form
         return Math.Min(1f, Math.Max(corner, edge));
     }
 
-    // 烘焙四条边框带的自然结霜纹理与由外向内生长顺序图
     void BuildNaturalFrost(int seed)
     {
-        float invScale = 1f / (52f * dpi * (0.75f + 0.25f * frostScale));
-        for (int bi = 0; bi < frostBands.Length; bi++)
+        float invScale = invDpi / (52f * (0.75f + 0.25f * frostScale));
+        for (int bi = 0; bi < 4; bi++)
         {
             var b = frostBands[bi];
             if (b.W <= 0 || b.H <= 0) continue;
@@ -718,16 +922,13 @@ unsafe class ScreenOverlay : Form
 
                     float bright = Math.Min(1f, dust * 1.4f + cloud * 0.4f);
                     uint a = (uint)(total * 245f);
-                    uint r = (uint)((218f + 35f * bright) * a / 255f);
-                    uint g = (uint)((232f + 22f * bright) * a / 255f);
-                    uint bl = (uint)((246f + 9f * bright) * a / 255f);
+                    uint r = (uint)((218f + 35f * bright) * a / 255f), g = (uint)((232f + 22f * bright) * a / 255f), bl = (uint)((246f + 9f * bright) * a / 255f);
                     b.Pix[row + lx] = (a << 24) | (r << 16) | (g << 8) | bl;
                     b.Order[row + lx] = (byte)Native.Clamp((int)((1f - baseMask) * 195f + (1f - n) * 78f), 0, 255);
                 }
             }
         }
 
-        // 在四角及四边叠加纤细发丝状冰晶划痕，增强真玻璃结霜质感
         var vr = new Random(seed + 409);
         int scratchCount = (int)(240 * (0.65f + 0.35f * frostScale));
         float sc = frostScale * dpi;
@@ -737,45 +938,31 @@ unsafe class ScreenOverlay : Form
             float sx, sy, ang = (float)(vr.NextDouble() * Math.PI * 2);
             if (c < 4)
             {
-                float rx = (float)(vr.NextDouble() * vr.NextDouble()) * 205f * sc;
-                float ry = (float)(vr.NextDouble() * vr.NextDouble()) * 108f * sc;
-                sx = (c == 1 || c == 3) ? W - rx : rx;
-                sy = (c >= 2) ? H - ry : ry;
+                float rx = (float)(vr.NextDouble() * vr.NextDouble()) * 205f * sc, ry = (float)(vr.NextDouble() * vr.NextDouble()) * 108f * sc;
+                sx = (c == 1 || c == 3) ? W - rx : rx; sy = (c >= 2) ? H - ry : ry;
             }
-            else if (c == 4)
-            {
-                sx = (float)(vr.NextDouble() * W);
-                sy = ((i & 1) == 0) ? (float)(vr.NextDouble() * 34f * sc) : H - (float)(vr.NextDouble() * 34f * sc);
-            }
-            else
-            {
-                sx = ((i & 1) == 0) ? (float)(vr.NextDouble() * 34f * sc) : W - (float)(vr.NextDouble() * 34f * sc);
-                sy = (float)(vr.NextDouble() * H);
-            }
-            float len = (14f + (float)vr.NextDouble() * 52f) * (0.75f + 0.25f * frostScale) * dpi;
-            DrawFrostScratch(sx, sy, ang, len, (float)(vr.NextDouble() - 0.5) * 0.35f, 26f + (float)vr.NextDouble() * 52f);
+            else if (c == 4) { sx = (float)(vr.NextDouble() * W); sy = ((i & 1) == 0) ? (float)(vr.NextDouble() * 34f * sc) : H - (float)(vr.NextDouble() * 34f * sc); }
+            else { sx = ((i & 1) == 0) ? (float)(vr.NextDouble() * 34f * sc) : W - (float)(vr.NextDouble() * 34f * sc); sy = (float)(vr.NextDouble() * H); }
+            DrawFrostScratch(sx, sy, ang, (14f + (float)vr.NextDouble() * 52f) * (0.75f + 0.25f * frostScale) * dpi, (float)(vr.NextDouble() - 0.5) * 0.35f, 26f + (float)vr.NextDouble() * 52f);
         }
     }
 
-    // 绘制单根两端渐隐的微弧冰晶丝纹并写入对应冰霜带
     void DrawFrostScratch(float x, float y, float ang, float len, float curve, float maxAlpha)
     {
         int steps = Math.Max(8, (int)len);
         for (int k = 0; k < steps; k++)
         {
             float u = k / (float)steps, aNow = ang + curve * u;
-            x += (float)Math.Cos(aNow); y += (float)Math.Sin(aNow);
+            x += Native.FastCos(aNow); y += Native.FastSin(aNow);
             int px = (int)x, py = (int)y;
-            if (px < 0 || px >= W || py < 0 || py >= H) break;
-
+            if ((uint)px >= (uint)W || (uint)py >= (uint)H) break;
             float mask = ComputeFrostBaseMask(px, py);
             if (mask < 0.08f) continue;
-            uint a = (uint)(maxAlpha * Math.Sin(u * Math.PI) * Math.Min(1f, mask * 1.65f));
+            uint a = (uint)(maxAlpha * Native.FastSin(u * 3.14159f) * Math.Min(1f, mask * 1.65f));
             if (a < 5) continue;
-
             uint pm = (a << 24) | ((242u * a / 255u) << 16) | ((248u * a / 255u) << 8) | (255u * a / 255u);
             byte ord = (byte)Native.Clamp((int)((1f - mask) * 205f), 0, 255);
-            for (int bi = 0; bi < frostBands.Length; bi++)
+            for (int bi = 0; bi < 4; bi++)
             {
                 var b = frostBands[bi];
                 if (px >= b.X && px < b.X + b.W && py >= b.Y && py < b.Y + b.H)
@@ -789,58 +976,49 @@ unsafe class ScreenOverlay : Form
         }
     }
 
-    // 预烘焙任务栏上方静态圣诞藤蔓、冬青果、迷你圣诞树与红蝴蝶结装饰条
+    // 预烘焙任务栏上方静态圣诞藤蔓、冬青果、迷你圣诞树与红蝴蝶结（逻辑坐标缩放消除重复乘法）
     Sprite BuildDecorStrip()
     {
         var bmp = new Bitmap(W, decorH, PixelFormat.Format32bppPArgb);
         using (var g = Graphics.FromImage(bmp))
+        using (var pen = new Pen(Color.White, 1f))
+        using (var br = new SolidBrush(Color.White))
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            float span = 128f * dpi, peakY = decorTop - 7f * dpi, dipY = decorTop - 1.5f * dpi, s = dpi;
-            using (var vine = new Pen(Color.FromArgb(138, 26, 108, 56), 2.2f * s))
-            using (var hi = new Pen(Color.FromArgb(98, 72, 165, 96), 1.0f * s))
-            using (var br = new SolidBrush(Color.White))
+            g.ScaleTransform(dpi, dpi);
+            float lw = W * invDpi, top = decorTop * invDpi, peakY = top - 7f, dipY = top - 1.5f;
+            int idx = 0;
+            for (float x0 = 0; x0 < lw; x0 += 128f, idx++)
             {
-                int idx = 0;
-                for (float x0 = 0; x0 < W; x0 += span, idx++)
-                {
-                    float x1 = Math.Min(W, x0 + span), mid = (x0 + x1) * 0.5f;
-                    g.DrawBezier(vine, x0, peakY, mid, dipY + 3f * s, mid, dipY + 3f * s, x1, peakY);
-                    g.DrawBezier(hi, x0, peakY - 1, mid, dipY + 2f * s, mid, dipY + 2f * s, x1, peakY - 1);
-                    if (x0 <= 20 * s || x0 >= W - 20 * s) continue;
+                float x1 = Math.Min(lw, x0 + 128f), mid = (x0 + x1) * 0.5f;
+                pen.Color = C(0x8A1A6C38u); pen.Width = 2.2f; g.DrawBezier(pen, x0, peakY, mid, dipY + 3f, mid, dipY + 3f, x1, peakY);
+                pen.Color = C(0x6248A560u); pen.Width = 1f; g.DrawBezier(pen, x0, peakY - 1f, mid, dipY + 2f, mid, dipY + 2f, x1, peakY - 1f);
+                if (x0 <= 20f || x0 >= lw - 20f) continue;
 
-                    int kind = idx & 3;
-                    if (kind == 0) // 冬青叶与红浆果
-                    {
-                        float y = peakY + 1f * s;
-                        br.Color = Color.FromArgb(158, 32, 128, 66);
-                        g.FillEllipse(br, x0 - 9 * s, y - 5.5f * s, 9 * s, 4.5f * s);
-                        g.FillEllipse(br, x0, y - 5.5f * s, 9 * s, 4.5f * s);
-                        br.Color = Color.FromArgb(192, 228, 45, 55);
-                        g.FillEllipse(br, x0 - 2.3f * s, y - 4.8f * s, 3.1f * s, 3.1f * s);
-                        g.FillEllipse(br, x0 + 0.2f * s, y - 3.8f * s, 3.0f * s, 3.0f * s);
-                        g.FillEllipse(br, x0 - 1.2f * s, y - 2.3f * s, 3.0f * s, 3.0f * s);
-                    }
-                    else if (kind == 2) // 积雪迷你圣诞树
-                    {
-                        float y = decorTop - 1f * s;
-                        br.Color = Color.FromArgb(155, 28, 118, 65);
-                        g.FillPolygon(br, new[] { new PointF(x0, y - 15 * s), new PointF(x0 - 5.5f * s, y - 5 * s), new PointF(x0 + 5.5f * s, y - 5 * s) });
-                        g.FillPolygon(br, new[] { new PointF(x0, y - 10 * s), new PointF(x0 - 7.5f * s, y), new PointF(x0 + 7.5f * s, y) });
-                        br.Color = Color.FromArgb(182, 255, 255, 255);
-                        g.FillPolygon(br, new[] { new PointF(x0, y - 15 * s), new PointF(x0 - 2.3f * s, y - 10.8f * s), new PointF(x0 + 2.3f * s, y - 10.8f * s) });
-                        br.Color = Color.FromArgb(198, 255, 220, 90);
-                        g.FillEllipse(br, x0 - 1.7f * s, y - 17 * s, 3.4f * s, 3.4f * s);
-                    }
-                    else if (kind == 3) // 圣诞红蝴蝶结
-                    {
-                        float y = peakY + 1f * s;
-                        br.Color = Color.FromArgb(185, 225, 45, 58);
-                        g.FillPolygon(br, new[] { new PointF(x0, y - 2 * s), new PointF(x0 - 6.5f * s, y - 6 * s), new PointF(x0 - 5.5f * s, y + 1 * s) });
-                        g.FillPolygon(br, new[] { new PointF(x0, y - 2 * s), new PointF(x0 + 6.5f * s, y - 6 * s), new PointF(x0 + 5.5f * s, y + 1 * s) });
-                        br.Color = Color.FromArgb(198, 255, 210, 95);
-                        g.FillEllipse(br, x0 - 1.8f * s, y - 3.8f * s, 3.6f * s, 3.6f * s);
-                    }
+                int kind = idx & 3;
+                if (kind == 0)
+                {
+                    float y = peakY + 1f;
+                    FE(g, br, 0x9E208042u, x0 - 9f, y - 5.5f, 9f, 4.5f);
+                    FE(g, br, 0x9E208042u, x0, y - 5.5f, 9f, 4.5f);
+                    FE(g, br, 0xC0E42D37u, x0 - 2.3f, y - 4.8f, 3.1f, 3.1f);
+                    FE(g, br, 0xC0E42D37u, x0 + 0.2f, y - 3.8f, 3f, 3f);
+                    FE(g, br, 0xC0E42D37u, x0 - 1.2f, y - 2.3f, 3f, 3f);
+                }
+                else if (kind == 2)
+                {
+                    float y = top - 1f;
+                    FT(g, br, 0x9B1C7641u, x0, y - 15f, x0 - 5.5f, y - 5f, x0 + 5.5f, y - 5f);
+                    FT(g, br, 0x9B1C7641u, x0, y - 10f, x0 - 7.5f, y, x0 + 7.5f, y);
+                    FT(g, br, 0xB6FFFFFFu, x0, y - 15f, x0 - 2.3f, y - 10.8f, x0 + 2.3f, y - 10.8f);
+                    FE(g, br, 0xC6FFDC5Au, x0 - 1.7f, y - 17f, 3.4f, 3.4f);
+                }
+                else if (kind == 3)
+                {
+                    float y = peakY + 1f;
+                    FT(g, br, 0xB9E12D3Au, x0, y - 2f, x0 - 6.5f, y - 6f, x0 - 5.5f, y + 1f);
+                    FT(g, br, 0xB9E12D3Au, x0, y - 2f, x0 + 6.5f, y - 6f, x0 + 5.5f, y + 1f);
+                    FE(g, br, 0xC6FFD25Fu, x0 - 1.8f, y - 3.8f, 3.6f, 3.6f);
                 }
             }
         }
@@ -848,7 +1026,7 @@ unsafe class ScreenOverlay : Form
     }
 
     // ========================================================================
-    // 外部交互控制：清雪魔法波、融霜、调积雪上限与放一场大型烟花秀
+    // 外部控制、粒子与雪块池操作、底面积雪累积辅助
     // ========================================================================
     void InitSnowCache()
     {
@@ -857,8 +1035,29 @@ unsafe class ScreenOverlay : Form
         snowDirty = fullClearNeeded = true;
     }
 
-    public void MarkFullClear() { fullClearNeeded = frostBandDirty = true; }
-    public void StartClearSnowWave() { clearWaveActive = true; clearWaveX = W + 24f * dpi; }
+    float Rnd() { return (float)rng.NextDouble(); }
+    float Rnd(float lo, float hi) { return lo + (float)rng.NextDouble() * (hi - lo); }
+
+    // 单入口分发来自托盘菜单的屏幕控制指令（消除 SnowApp 内 14 处重复循环）
+    public void RunCmd(byte cmd, float v)
+    {
+        switch (cmd)
+        {
+            case 2: case 4: fullClearNeeded = frostBandDirty = true; break;
+            case 5: StartFireworkShow(); break;
+            case 6: SetFrostScale(v); break;
+            case 7: SetSnowDensity(v); break;
+            case 8: ApplyMaxSnow(v); break;
+            case 16: ClearWinSnow(false); break;
+            case 17: SpawnSnowman(true); break;
+            case 18: SpawnGiftBox(); break;
+            case 19: SpawnSleigh(); break;
+            case 20: CycleSnowmanOutfits(); break;
+            case 21: snowmanCount = 0; fullClearNeeded = true; break;
+            case 22: clearWaveActive = true; clearWaveX = W + 24f * dpi; break;
+            case 23: MeltFrost(); break;
+        }
+    }
 
     public void MeltFrost()
     {
@@ -874,98 +1073,106 @@ unsafe class ScreenOverlay : Form
         InitSnowCache();
     }
 
-    // 启动 6 波次盛大节日烟花秀（终场为 5 发双环齐射）
+    void AddSpark(float x, float y, float vx, float vy, float life, byte col, bool isFw)
+    {
+        if (sparkCount < sparks.Length)
+            sparks[sparkCount++] = new Spark { X = x, Y = y, Vx = vx, Vy = vy, Life = life, MaxLife = life, ColIdx = col, IsFirework = isFw };
+    }
+
+    // 发射真实物理掉落雪块（脱离窗口后沿重力坠落，最终堆积到任务栏底部积雪）
+    void EmitSnowClump(float x, float y, float vx, float vy, float mass)
+    {
+        if (mass < 0.25f) return;
+        if (clumpCount >= clumps.Length) { clumps[rng.Next(clumpCount)].Mass += mass * 0.5f; return; }
+        byte spIdx = (byte)(mass >= 2.1f * dpi ? 7 : (mass >= 1.2f * dpi ? 6 : 5));
+        clumps[clumpCount++] = new SnowClump { X = x, Y = y, Vx = vx, Vy = vy, Mass = mass, SpriteIdx = spIdx };
+    }
+
+    // 统一任务栏底部积雪累加（供飘雪、雪球落地、窗口滑落雪块共用）
+    void AddBottomSnow(float x, float amount)
+    {
+        if (clearWaveActive || maxSnow <= 0f) return;
+        int bin = Native.Clamp((int)(x * 0.25f), 0, snow.Length - 1);
+        if (snow[bin] >= maxSnow - 0.05f) return;
+        float amt = amount * Math.Max(0.15f, 1f - snow[bin] / (maxSnow * 1.05f));
+        for (int d = -6; d <= 6; d++)
+        {
+            int j = bin + d;
+            if ((uint)j < (uint)snow.Length) snow[j] = Math.Min(maxSnow, snow[j] + amt * SnowKernel[d + 6]);
+        }
+        snowDirty = true;
+        if (snowSmoothTicks < 10) snowSmoothTicks = 10;
+    }
+
     public void StartFireworkShow()
     {
-        showWavesLeft = 6;
-        showNextTime = simTime;
+        showWavesLeft = 6; showNextTime = simTime;
         LaunchSalvo(4, H - 40f * dpi, true);
     }
 
     void LaunchSalvo(int count, float startY, bool grand)
     {
-        for (int i = 0; i < count && rockets.Count < 18; i++)
+        for (int i = 0; i < count && rocketCount < 18; i++)
         {
             float span = W * 0.80f / Math.Max(1, count);
             float rx = W * 0.10f + span * (i + 0.2f + (float)rng.NextDouble() * 0.6f);
             float ty = H * (0.11f + (float)rng.NextDouble() * 0.30f);
-            SpawnRocket(rx, startY + i * 16f * dpi, ty, (byte)(grand ? ((i & 1) == 0 ? 2 : 1) : 0));
+            rockets[rocketCount++] = new Rocket
+            {
+                X = rx, Y = startY + i * 16f * dpi, TargetY = ty,
+                Vx = (float)(rng.NextDouble() - 0.5) * 2.4f * dpi,
+                Vy = -(10.8f + (float)rng.NextDouble() * 4.2f) * dpi,
+                ColIdx = (byte)rng.Next(FwPalette.Length),
+                Style = (byte)(grand ? ((i & 1) == 0 ? 2 : 1) : 0)
+            };
         }
     }
 
-    void SpawnRocket(float x, float startY, float targetY, byte style)
-    {
-        rockets.Add(new Rocket
-        {
-            X = x, Y = startY, TargetY = targetY, Style = style,
-            Vx = (float)(rng.NextDouble() - 0.5) * 2.4f * dpi,
-            Vy = -(10.8f + (float)rng.NextDouble() * 4.2f) * dpi,
-            ColIdx = (byte)rng.Next(FwPalette.Length)
-        });
-    }
-
-    // 烟花礼花绽放（支持单环/双环嵌套，以及鼠标扫雪星尘，isFirework 区分归属）
-    void SpawnBurst(float x, float y, byte baseCol, int count, float power, float lifeScale, bool doubleRing, bool isFirework)
+    void SpawnBurst(float x, float y, byte baseCol, int count, float power, float lifeScale, bool doubleRing, bool isFw)
     {
         byte alt = (byte)((baseCol + 2) % FwPalette.Length);
-        for (int i = 0; i < count && sparks.Count < 740; i++)
+        for (int i = 0; i < count && sparkCount < 740; i++)
         {
-            double ang = (Math.PI * 2 * i / count) + (rng.NextDouble() - 0.5) * 0.22;
+            float ang = (6.283185f * i / count) + ((float)rng.NextDouble() - 0.5f) * 0.22f;
             float spd = (0.45f + (float)rng.NextDouble() * 0.85f) * power * dpi;
-            float life = (20f + (float)rng.NextDouble() * 16f) * lifeScale;
-            sparks.Add(new Spark
-            {
-                X = x, Y = y, Vx = (float)Math.Cos(ang) * spd, Vy = (float)Math.Sin(ang) * spd,
-                Life = life, MaxLife = life, ColIdx = (i % 4 == 0) ? (byte)5 : ((i & 1) == 0 ? baseCol : alt), IsFirework = isFirework
-            });
+            AddSpark(x, y, Native.FastCos(ang) * spd, Native.FastSin(ang) * spd, (20f + (float)rng.NextDouble() * 16f) * lifeScale,
+                (i & 3) == 0 ? (byte)5 : ((i & 1) == 0 ? baseCol : alt), isFw);
         }
         if (doubleRing)
         {
-            int inner = count / 2;
-            for (int i = 0; i < inner && sparks.Count < 740; i++)
+            int inner = count >> 1;
+            for (int i = 0; i < inner && sparkCount < 740; i++)
             {
-                double ang = (Math.PI * 2 * i / inner) + 0.15;
+                float ang = (6.283185f * i / inner) + 0.15f;
                 float spd = (0.36f + (float)rng.NextDouble() * 0.20f) * power * dpi;
-                float life = 22f * lifeScale;
-                sparks.Add(new Spark
-                {
-                    X = x, Y = y, Vx = (float)Math.Cos(ang) * spd, Vy = (float)Math.Sin(ang) * spd,
-                    Life = life, MaxLife = life, ColIdx = alt, IsFirework = isFirework
-                });
+                AddSpark(x, y, Native.FastCos(ang) * spd, Native.FastSin(ang) * spd, 22f * lifeScale, alt, isFw);
             }
         }
     }
 
-    // 生成新雪花粒子
     Flake NewFlake(bool randomY)
     {
-        byte idx = (byte)rng.Next(flakeSprites.Length);
+        byte idx = (byte)rng.Next(8);
         return new Flake
         {
             X = (float)(rng.NextDouble() * W), Y = randomY ? (float)(rng.NextDouble() * H) : -rng.Next(4, 30),
-            R = (1.5f + (idx % 4) * 0.8f) * dpi,
-            Vy = (0.55f + (float)rng.NextDouble() * 0.95f) * dpi,
-            Drift = (0.25f + (float)rng.NextDouble() * 0.55f) * dpi,
-            Phase = (float)(rng.NextDouble() * Math.PI * 2), SpriteIdx = idx
+            R = (1.5f + (idx & 3) * 0.8f) * dpi, Vy = (0.55f + (float)rng.NextDouble() * 0.95f) * dpi,
+            Drift = (0.25f + (float)rng.NextDouble() * 0.55f) * dpi, Phase = (float)(rng.NextDouble() * 6.283185), SpriteIdx = idx
         };
     }
 
-    // ========================================================================
-    // 任务栏定位与防遮挡 Z 序守卫
-    // ========================================================================
     int GetLocalTaskbarTop(List<Native.RECT> taskbars)
     {
         for (int i = 0; i < taskbars.Count; i++)
         {
             var r = taskbars[i];
-            int cx = (r.L + r.R) / 2, cy = (r.T + r.B) / 2;
-            if (cx >= Left && cx < Left + W && cy >= Top && cy < Top + H && r.T > Top + H / 2 && r.T < Top + H - 8)
+            int cx = (r.L + r.R) >> 1, cy = (r.T + r.B) >> 1;
+            if (cx >= Left && cx < Left + W && cy >= Top && cy < Top + H && r.T > Top + (H >> 1) && r.T < Top + H - 8)
                 return r.T - Top;
         }
         return H - 1;
     }
 
-    // 向上遍历窗口链，检测是否有任务栏跃升到覆盖层之上
     IntPtr FindTaskbarAbove(List<IntPtr> tbHwnds)
     {
         IntPtr cur = Native.GetWindow(Handle, 3);
@@ -974,14 +1181,12 @@ unsafe class ScreenOverlay : Form
         return IntPtr.Zero;
     }
 
-    // 将覆盖层紧贴放置于任务栏上方（同时保持在开始菜单/右键菜单之下）
     void EnsureAboveTaskbar(List<IntPtr> tbHwnds)
     {
         IntPtr tbAbove = FindTaskbarAbove(tbHwnds);
         if (tbAbove == IntPtr.Zero) return;
-        IntPtr insertAfter = Native.GetWindow(tbAbove, 3);
-        Native.SetWindowPos(Handle, insertAfter == IntPtr.Zero ? (IntPtr)(-1) : insertAfter, 0, 0, 0, 0, 0x0413);
-        // Win10 激活任务栏兜底：零闪烁 NOTOPMOST -> TOPMOST 重置置顶层
+        IntPtr after = Native.GetWindow(tbAbove, 3);
+        Native.SetWindowPos(Handle, after == IntPtr.Zero ? (IntPtr)(-1) : after, 0, 0, 0, 0, 0x0413);
         if (FindTaskbarAbove(tbHwnds) != IntPtr.Zero)
         {
             Native.SetWindowPos(Handle, (IntPtr)(-2), 0, 0, 0, 0, 0x041B);
@@ -989,12 +1194,80 @@ unsafe class ScreenOverlay : Form
         }
     }
 
-    // 单屏帧步进：全屏自动避让 + Z 序守卫 + 更新冰霜/飘雪/积雪/烟花并提交渲染
-    public void Step(Point globalCur, float mvx, float mvy, bool clicked, bool clickOnDesktop, bool hasFg, Native.RECT fgRect, List<Native.RECT> taskbars, List<IntPtr> tbHwnds, float dt, bool checkZ)
+    void Pop(float x, float y, byte col, int count, float power, float life) { SpawnBurst(x, y, col, count, power, life, false, false); }
+
+    public void SpawnSnowman(bool fx) { SpawnSnowmanAt(W * Rnd(0.22f, 0.78f), H - 42f * dpi, (byte)rng.Next(5), fx); }
+
+    void SpawnSnowmanAt(float x, float y, byte hat, bool fx)
+    {
+        if (snowmanCount >= snowmen.Length) { for (int i = 1; i < snowmanCount; i++) snowmen[i - 1] = snowmen[i]; snowmanCount--; }
+        snowmen[snowmanCount++] = new Snowman { X = Native.Clamp(x, 36f * dpi, W - 36f * dpi), Y = y, HatIdx = hat, TargetX = x, CelebrateTimer = fx ? 30f : 0f };
+        if (fx) { Pop(x, y - 24f * dpi, 5, 16, 2.8f, 0.65f); app.PlayChime(2); }
+    }
+
+    public void SpawnGiftBox()
+    {
+        if (giftCount >= 2) return;
+        bool fromLeft = rng.Next(2) == 0;
+        SpawnGiftAt(fromLeft ? -22f * dpi : W + 22f * dpi, H * Rnd(0.16f, 0.44f), fromLeft);
+    }
+
+    void SpawnGiftAt(float x, float y, bool moveRight)
+    {
+        if (giftCount >= gifts.Length) return;
+        gifts[giftCount++] = new GiftBox { X = x, Y = y, Vx = (moveRight ? 1f : -1f) * Rnd(1.25f, 2.1f) * dpi, Phase = Rnd(0f, 6.283185f), Style = (byte)rng.Next(2) };
+    }
+
+    public void SpawnSleigh()
+    {
+        if (sleighActive) return;
+        bool fromLeft = rng.Next(2) == 0;
+        sleighActive = true; sleighDropped = false;
+        sleighX = fromLeft ? -45f * dpi : W + 45f * dpi;
+        sleighY = H * Rnd(0.14f, 0.32f);
+        sleighVx = (fromLeft ? 1f : -1f) * 3.1f * dpi;
+        sleighPhase = 0f;
+    }
+
+    public void CycleSnowmanOutfits()
+    {
+        if (snowmanCount == 0) { SpawnSnowman(true); return; }
+        for (int i = 0; i < snowmanCount; i++)
+        {
+            snowmen[i].HatIdx = (byte)((snowmen[i].HatIdx + 1) % 5);
+            snowmen[i].CelebrateTimer = 28f; snowmen[i].Sleeping = false; snowmen[i].IdleTimer = 0f;
+            Pop(snowmen[i].X, snowmen[i].Y - 30f * dpi, 0, 14, 2.6f, 0.55f);
+        }
+        app.PlayChime(2);
+    }
+
+    public void ClearWinSnow(bool avalanche)
+    {
+        if (avalanche) for (int i = 0; i < ledges.Count; i++) if (ledges[i].HasSnow) TriggerLedgeAvalanche(ledges[i], 0, ledges[i].Snow.Length - 1, 22);
+        ledges.Clear();
+        fullClearNeeded = true;
+    }
+
+    public void HidePlayElements()
+    {
+        aiming = sleighActive = false; rollCharge = 0f;
+        snowballCount = giftCount = giftDropCount = clumpCount = 0;
+        ledges.Clear();
+        fullClearNeeded = true;
+    }
+
+    // 单屏帧步进
+    public void Step(Point globalCur, float mvx, float mvy, bool down, bool clicked, bool altDown, bool clickOnDesktop, bool hasFg, Native.RECT fgRect, List<Native.WinInfo> visibleWins, List<Native.RECT> taskbars, List<IntPtr> tbHwnds, float dt, bool checkZ)
     {
         simTime += dt;
-        bool hide = hasFg && fgRect.L <= Left && fgRect.T <= Top && fgRect.R >= Left + W && fgRect.B >= Top + H;
-        if (hide)
+        if (Math.Abs(dt - cachedDt) > 0.004f)
+        {
+            cachedDt = dt;
+            damp93 = (float)Math.Pow(0.93, dt); drag955 = (float)Math.Pow(0.955, dt);
+            damp85 = (float)Math.Pow(0.85, dt); drag985 = (float)Math.Pow(0.985, dt);
+        }
+
+        if (hasFg && fgRect.L <= Left && fgRect.T <= Top && fgRect.R >= Left + W && fgRect.B >= Top + H)
         {
             if (!wasHidden)
             {
@@ -1014,8 +1287,17 @@ unsafe class ScreenOverlay : Form
         if (checkZ) EnsureAboveTaskbar(tbHwnds);
         if (!app.Paused)
         {
-            if (app.ShowFrost) UpdateFrostGrowth(curInside, lx, ly, dt);
-            UpdateSnow(tbTop, curInside, lx, ly, mvx, mvy, dt);
+            if (app.ShowFrost)
+            {
+                UpdateFrostGrowth(curInside, lx, ly, dt);
+                if (clicked && !altDown && curInside && frostLevel > 30 && BoxTouchesFrost((int)lx - 2, (int)ly - 2, 4, 4))
+                    ShatterFrostAt(lx, ly);
+            }
+            if (app.PlayMode && app.ShowWinSnow) SyncWindowLedges(visibleWins, tbTop);
+            else if (ledges.Count > 0) ClearWinSnow(false);
+
+            UpdateSnow(tbTop, curInside, lx, ly, mvx, mvy, down, dt);
+            if (app.PlayMode) UpdatePlayFeatures(tbTop, curInside, lx, ly, mvx, mvy, down, clicked, altDown, dt);
             if (app.ShowFireworks)
             {
                 if (clicked && clickOnDesktop && curInside) SpawnBurst(lx, ly, (byte)rng.Next(FwPalette.Length), 34, 4.3f, 0.95f, true, true);
@@ -1023,10 +1305,8 @@ unsafe class ScreenOverlay : Form
             }
             else
             {
-                // 隐藏烟花时仅清理烟花火箭与烟花火花，保留清雪魔法波与鼠标扫雪粒子
-                showWavesLeft = 0;
-                if (rockets.Count > 0) rockets.Clear();
-                for (int i = sparks.Count - 1; i >= 0; i--) if (sparks[i].IsFirework) sparks.RemoveAt(i);
+                showWavesLeft = 0; rocketCount = 0;
+                for (int i = sparkCount - 1; i >= 0; i--) if (sparks[i].IsFirework) sparks[i] = sparks[--sparkCount];
             }
             UpdateSparks(dt);
         }
@@ -1034,29 +1314,71 @@ unsafe class ScreenOverlay : Form
     }
 
     // ========================================================================
-    // 冰霜生长、双线性鼠标温热融化与统一条带回填
+    // 冰霜生长、统一圆形融霜/破冰、双线性网格采样与条带拷贝
     // ========================================================================
-    bool BoxTouchesFrost(int x, int y, int w, int h)
+    bool BoxTouchesFrost(int x, int y, int w, int h) { return y < fTopH || y + h > fBotY0 || x < fSideW || x + w > W - fSideW; }
+
+    // 圆形融霜共用逻辑（供鼠标温热融霜与点击/雪球破冰共用）
+    bool ThawFrostCircle(float fx, float fy, float rad, float edgeBias, float slope, ref int dx0, ref int dy0, ref int dx1, ref int dy1)
     {
-        return y < fTopH || y + h > fBotY0 || x < fSideW || x + w > W - fSideW;
+        int gx0 = Math.Max(0, (int)(fx - rad) >> 4), gx1 = Math.Min(gridW - 1, (int)(fx + rad) >> 4);
+        int gy0 = Math.Max(0, (int)(fy - rad) >> 4), gy1 = Math.Min(gridH - 1, (int)(fy + rad) >> 4);
+        bool changed = false;
+        for (int gy = gy0; gy <= gy1; gy++)
+        {
+            float dy = (gy << 4) + 8f - fy;
+            for (int gx = gx0, row = gy * gridW; gx <= gx1; gx++)
+            {
+                float dx = (gx << 4) + 8f - fx, dist = (float)Math.Sqrt(dx * dx + dy * dy);
+                if (dist >= rad) continue;
+                byte target = (byte)Native.Clamp((int)((dist / rad - edgeBias) * slope), 0, 255);
+                int idx = row + gx;
+                if (thawGrid[idx] > target)
+                {
+                    if (thawGrid[idx] == 255) thawedCells++;
+                    thawGrid[idx] = target;
+                    if (gx < dx0) dx0 = gx; if (gx > dx1) dx1 = gx;
+                    if (gy < dy0) dy0 = gy; if (gy > dy1) dy1 = gy;
+                    changed = true;
+                }
+            }
+        }
+        return changed;
     }
 
-    // 读取单像素冰霜颜色（叠加由外向内结霜进度与 16px 网格双线性融霜权重）
+    void RedrawFrostGridBox(int gx0, int gy0, int gx1, int gy1)
+    {
+        int x0 = Math.Max(0, (gx0 - 1) << 4), y0 = Math.Max(0, (gy0 - 1) << 4);
+        int x1 = Math.Min(W, (gx1 + 1) << 4), y1 = Math.Min(H, (gy1 + 1) << 4);
+        uint* dst = (uint*)dibBits;
+        for (int y = y0; y < y1; y++)
+            for (int x = x0, row = y * W; x < x1; x++) dst[row + x] = GetFrostPixel(x, y);
+    }
+
+    void ShatterFrostAt(float fx, float fy)
+    {
+        if (!app.ShowFrost || frostLevel == 0) return;
+        int dx0 = gridW, dy0 = gridH, dx1 = -1, dy1 = -1;
+        if (ThawFrostCircle(fx, fy, 64f * dpi, 0.5f, 510f, ref dx0, ref dy0, ref dx1, ref dy1))
+        {
+            RedrawFrostGridBox(dx0, dy0, dx1, dy1);
+            SpawnBurst(fx, fy, 3, 12, 2.4f, 0.45f, false, false);
+            app.PlayChime(3);
+        }
+    }
+
     uint GetFrostPixel(int x, int y)
     {
         if (!app.ShowFrost || frostLevel == 0) return 0u;
         int bi = (y < fTopH) ? 0 : (y >= fBotY0 ? 3 : (x < fSideW ? 1 : (x >= W - fSideW ? 2 : -1)));
         if (bi < 0) return 0u;
-
         var b = frostBands[bi];
         int idx = (y - b.Y) * b.W + (x - b.X);
         uint raw = b.Pix[idx];
         if (raw == 0) return 0u;
-
-        int grow = frostLevel >= 255 ? 255 : (frostLevel - b.Order[idx]) * 4;
+        int grow = frostLevel >= 255 ? 255 : (frostLevel - b.Order[idx]) << 2;
         if (grow <= 0) return 0u;
         uint gAlpha = grow >= 255 ? 255u : (uint)grow;
-
         uint cell = 255u;
         if (thawedCells > 0)
         {
@@ -1067,12 +1389,10 @@ unsafe class ScreenOverlay : Form
             int bot = thawGrid[r1 + gx] * (16 - fx) + thawGrid[r1 + gx1] * fx;
             cell = (uint)((top * (16 - fy) + bot * fy + 128) >> 8);
         }
-
         uint eff = (gAlpha * cell + 128u) >> 8;
         return eff == 0 ? 0u : (eff >= 252 ? raw : ScalePremul(raw, eff));
     }
 
-    // 统一冰霜条带行回填（满霜无融化时走 SIMD CopyMemory 快路径）
     void CopyFrostRows(FrostBand b, int yStart, int yEnd)
     {
         if (b.W <= 0 || yEnd <= yStart) return;
@@ -1096,7 +1416,7 @@ unsafe class ScreenOverlay : Form
                 {
                     uint raw = pPix[row + lx];
                     if (raw == 0) { dRow[lx] = 0u; continue; }
-                    int grow = frostLevel >= 255 ? 255 : (frostLevel - pOrd[row + lx]) * 4;
+                    int grow = frostLevel >= 255 ? 255 : (frostLevel - pOrd[row + lx]) << 2;
                     if (grow <= 0) { dRow[lx] = 0u; continue; }
                     dRow[lx] = thawedCells > 0 ? GetFrostPixel(b.X + lx, y) : (grow >= 252 ? raw : ScalePremul(raw, (uint)grow));
                 }
@@ -1104,41 +1424,12 @@ unsafe class ScreenOverlay : Form
         }
     }
 
-    // 推进屏幕结霜进度，并在鼠标靠近时温暖融霜、离开后缓慢重结
     void UpdateFrostGrowth(bool curInside, float lx, float ly, float dt)
     {
-        if (frostLevel < 255 && (frostGrowAcc += dt) >= 10f)
-        {
-            frostGrowAcc = 0f;
-            frostLevel = Math.Min(255, frostLevel + 4);
-            frostBandDirty = true;
-        }
-
+        if (frostLevel < 255 && (frostGrowAcc += dt) >= 22f) { frostGrowAcc = 0f; frostLevel = Math.Min(255, frostLevel + 8); frostBandDirty = true; }
         int dx0 = gridW, dy0 = gridH, dx1 = -1, dy1 = -1;
         if (curInside && BoxTouchesFrost((int)(lx - 115f * dpi), (int)(ly - 115f * dpi), (int)(230f * dpi), (int)(230f * dpi)))
-        {
-            float rad = 105f * dpi;
-            int gx0 = Math.Max(0, (int)(lx - rad) >> 4), gx1 = Math.Min(gridW - 1, (int)(lx + rad) >> 4);
-            int gy0 = Math.Max(0, (int)(ly - rad) >> 4), gy1 = Math.Min(gridH - 1, (int)(ly + rad) >> 4);
-            for (int gy = gy0; gy <= gy1; gy++)
-            {
-                float dy = (gy << 4) + 8f - ly;
-                for (int gx = gx0, row = gy * gridW; gx <= gx1; gx++)
-                {
-                    float dx = (gx << 4) + 8f - lx, dist = (float)Math.Sqrt(dx * dx + dy * dy);
-                    if (dist >= rad) continue;
-                    byte target = (byte)Native.Clamp((int)((dist / rad - 0.35f) * 392f), 0, 255);
-                    int idx = row + gx;
-                    if (thawGrid[idx] > target)
-                    {
-                        if (thawGrid[idx] == 255) thawedCells++;
-                        thawGrid[idx] = target;
-                        if (gx < dx0) dx0 = gx; if (gx > dx1) dx1 = gx;
-                        if (gy < dy0) dy0 = gy; if (gy > dy1) dy1 = gy;
-                    }
-                }
-            }
-        }
+            ThawFrostCircle(lx, ly, 105f * dpi, 0.35f, 392f, ref dx0, ref dy0, ref dx1, ref dy1);
 
         if (thawedCells > 0 && (thawAcc += dt) >= 5f)
         {
@@ -1158,242 +1449,724 @@ unsafe class ScreenOverlay : Form
                 }
             }
         }
-
-        // 仅局部重绘发生融化/重结的脏区域
-        if (dx1 >= dx0 && !fullClearNeeded && !frostBandDirty)
-        {
-            int x0 = Math.Max(0, (dx0 - 1) << 4), y0 = Math.Max(0, (dy0 - 1) << 4);
-            int x1 = Math.Min(W, (dx1 + 1) << 4), y1 = Math.Min(H, (dy1 + 1) << 4);
-            uint* dst = (uint*)dibBits;
-            for (int y = y0; y < y1; y++)
-                for (int x = x0, row = y * W; x < x1; x++) dst[row + x] = GetFrostPixel(x, y);
-        }
+        if (dx1 >= dx0 && !fullClearNeeded && !frostBandDirty) RedrawFrostGridBox(dx0, dy0, dx1, dy1);
     }
 
     // ========================================================================
-    // 飘雪物理、平滑积雪堆积、鼠标扫雪柔化、清雪魔法波与烟花更新
+    // 飘雪、窗口掉落雪块坠落至底部积雪、扫雪、清雪魔法波与雪面拉普拉斯平滑
     // ========================================================================
-    void UpdateSnow(int tbTop, bool curInside, float lx, float ly, float mvx, float mvy, float dt)
+    void UpdateSnow(int tbTop, bool curInside, float lx, float ly, float mvx, float mvy, bool down, float dt)
     {
-        float t = simTime * 0.035f;
+        float d = dpi, t = simTime * 0.035f;
         float speed = (float)Math.Sqrt(mvx * mvx + mvy * mvy) / Math.Max(0.4f, dt);
-        float windR = 78f * dpi, windR2 = windR * windR;
+        float windR = 78f * d, windR2 = windR * windR;
 
-        // 清除积雪：从右向左推进魔法粒子波并平滑消融积雪
+        // 1. 清雪魔法波（右 -> 左）
         if (clearWaveActive)
         {
-            clearWaveX -= Math.Max(10f * dpi, (W / 68f) * dt);
-            float fadeSpan = 56f * dpi;
+            clearWaveX -= Math.Max(10f * d, (W / 68f) * dt);
+            float fadeSpan = 56f * d;
             for (int i = 0; i < snow.Length; i++)
             {
                 float bx = i * BinW;
                 if (bx >= clearWaveX + fadeSpan) { if (snow[i] > 0f) { snow[i] = 0f; snowDirty = true; } }
-                else if (bx > clearWaveX - 18f * dpi && snow[i] > 0f)
+                else if (bx > clearWaveX - 18f * d && snow[i] > 0f)
                 {
-                    float u = (bx - (clearWaveX - 18f * dpi)) / (fadeSpan + 18f * dpi);
+                    float u = (bx - (clearWaveX - 18f * d)) / (fadeSpan + 18f * d);
                     snow[i] *= Math.Max(0f, 1f - u * 0.42f * dt);
                     if (snow[i] < 0.15f) snow[i] = 0f;
                     snowDirty = true;
                 }
             }
-            if (clearWaveX >= -8f * dpi && clearWaveX <= W + 8f * dpi && sparks.Count < 700)
+            if (clearWaveX >= -8f * d && clearWaveX <= W + 8f * d && sparkCount < 700)
             {
-                int cBin = Native.Clamp((int)(clearWaveX / BinW), 0, snow.Length - 1);
-                float sy = tbTop - Math.Max(2f * dpi, snow[cBin] * 0.8f);
+                int cBin = Native.Clamp((int)(clearWaveX * 0.25f), 0, snow.Length - 1);
+                float sy = tbTop - Math.Max(2f * d, snow[cBin] * 0.8f);
                 for (int k = 0, emit = Math.Max(2, (int)Math.Round(6 * dt)); k < emit; k++)
-                    sparks.Add(new Spark
-                    {
-                        X = clearWaveX + (float)(rng.NextDouble() - 0.5) * 24f * dpi,
-                        Y = sy + (float)(rng.NextDouble() - 0.5) * 10f * dpi,
-                        Vx = -(0.6f + (float)rng.NextDouble() * 2.2f) * dpi,
-                        Vy = -(0.9f + (float)rng.NextDouble() * 2.4f) * dpi,
-                        Life = 12f + (float)rng.NextDouble() * 14f, MaxLife = 26f,
-                        ColIdx = (k % 3 == 0) ? (byte)3 : (k == 1 ? (byte)0 : (byte)5)
-                    });
+                    AddSpark(clearWaveX + Rnd(-12f, 12f) * d, sy + Rnd(-5f, 5f) * d, -Rnd(0.6f, 2.8f) * d, -Rnd(0.9f, 3.3f) * d, Rnd(12f, 26f), (k % 3 == 0) ? (byte)3 : (k == 1 ? (byte)0 : (byte)5), false);
             }
             snowSmoothTicks = 10;
-            if (clearWaveX < -fadeSpan - 12f * dpi)
-            {
-                clearWaveActive = hasSnow = false;
-                Array.Clear(snow, 0, snow.Length);
-                snowDirty = true;
-            }
+            if (clearWaveX < -fadeSpan - 12f * d) { clearWaveActive = hasSnow = false; Array.Clear(snow, 0, snow.Length); snowDirty = true; }
         }
 
-        // 鼠标划过任务栏积雪时，使用宽余弦钟形核柔和拨雪并扬起星尘
-        if (curInside && maxSnow > 0f && speed > 3f && Math.Abs(ly - (tbTop - 4f * dpi)) < 28f * dpi)
+        // 2. 鼠标扫任务栏积雪 + 搓雪球生雪人
+        if (curInside && maxSnow > 0f && speed > 3f && Math.Abs(ly - (tbTop - 4f * d)) < 28f * d)
         {
-            int cBin = Native.Clamp((int)(lx / BinW), 0, snow.Length - 1);
-            float strength = Math.Min(0.40f, speed * 0.016f * dt), sub = Math.Min(1.2f * dpi, speed * 0.055f * dt);
-            for (int d = -10; d <= 10; d++)
+            int cBin = Native.Clamp((int)(lx * 0.25f), 0, snow.Length - 1);
+            float strength = Math.Min(0.40f, speed * 0.016f * dt), sub = Math.Min(1.2f * d, speed * 0.055f * dt);
+            for (int k = -10; k <= 10; k++)
             {
-                int j = cBin + d;
-                if (j >= 0 && j < snow.Length && snow[j] > 0.1f)
-                {
-                    float w = SweepKernel[d + 10];
-                    snow[j] = Math.Max(0f, snow[j] * (1f - strength * w) - sub * w * w);
-                    snowDirty = true;
-                }
+                int j = cBin + k;
+                if ((uint)j < (uint)snow.Length && snow[j] > 0.1f) { float w = SweepKernel[k + 10]; snow[j] = Math.Max(0f, snow[j] * (1f - strength * w) - sub * w * w); snowDirty = true; }
             }
             snowSmoothTicks = 28;
-            if (snow[cBin] > 0.2f && sparks.Count < 650) SpawnBurst(lx, tbTop - snow[cBin], 5, 4, 1.5f, 0.38f, false, false);
+            if (snow[cBin] > 0.2f && sparkCount < 650) Pop(lx, tbTop - snow[cBin], 5, 4, 1.5f, 0.38f);
+            if (app.PlayMode && snow[cBin] > 1.2f)
+            {
+                rollCharge += Math.Min(0.08f, speed * 0.0022f * dt);
+                rollX = lx; rollY = tbTop - snow[cBin] - 4f * d;
+                if (rollCharge >= 1f) { rollCharge = 0f; SpawnSnowmanAt(lx, tbTop, (byte)rng.Next(5), true); }
+            }
+        }
+        else if (rollCharge > 0f) rollCharge = Math.Max(0f, rollCharge - 0.025f * dt);
+
+        // 3. 鼠标悬停划过窗口顶边积雪（非左键拖拽窗口状态）-> 雪块瀑布坠落至底部积雪
+        if (app.PlayMode && !down && curInside && speed > 3f && ledges.Count > 0)
+        {
+            for (int li = 0; li < ledges.Count; li++)
+            {
+                var lg = ledges[li];
+                if (!lg.HasSnow || lx < lg.VisL || lx > lg.VisR || Math.Abs(ly - (lg.T - 4f * d)) > 20f * d) continue;
+                int cBin = Native.Clamp((int)((lx - lg.L) * 0.25f), 0, lg.Snow.Length - 1);
+                if (lg.Snow[cBin] <= 0.4f) continue;
+                int b0 = Math.Max(0, cBin - 5), b1 = Math.Min(lg.Snow.Length - 1, cBin + 5);
+                TriggerLedgeAvalanche(lg, b0, b1, 10);
+                for (int j = b0; j <= b1; j++) lg.Snow[j] *= 0.45f;
+                for (int mi = 0; mi < snowmanCount; mi++)
+                    if (snowmen[mi].Y > lg.T + 20f * d && Math.Abs(snowmen[mi].X - lx) < 70f * d && snowmen[mi].CelebrateTimer <= 0f)
+                    { snowmen[mi].CelebrateTimer = 24f; snowmen[mi].Sleeping = false; snowmen[mi].IdleTimer = 0f; }
+            }
         }
 
-        // 雪花飘落、鼠标气流扰动及触达任务栏形成积雪
-        float damp = (float)Math.Pow(0.93, dt), settle = 0.03f * dt;
-        for (int i = 0; i < flakes.Length; i++)
+        // 4. 更新从窗口外边缘掉落的真实雪块，自然重力坠落并在底部堆积形成下方积雪
+        float clumpGrav = 0.30f * d * dt, maxFallVy = 12f * d;
+        fixed (SnowClump* pCl = clumps)
+        for (int i = clumpCount - 1; i >= 0; i--)
         {
-            var f = flakes[i];
-            if (curInside && speed > 1.5f)
+            SnowClump* c = pCl + i;
+            c->Vx *= drag985;
+            c->Vy = Math.Min(maxFallVy, c->Vy + clumpGrav);
+            c->X += (c->Vx + Native.FastSin(simTime * 0.22f + i) * 0.16f * d) * dt;
+            c->Y += c->Vy * dt;
+            if (c->X < -24f || c->X > W + 24f || c->Y > H + 24f) { pCl[i] = pCl[--clumpCount]; continue; }
+            int bin = Native.Clamp((int)(c->X * 0.25f), 0, snow.Length - 1);
+            if (c->Y >= tbTop - snow[bin])
             {
-                float dx = f.X - lx, dy = f.Y - ly, d2 = dx * dx + dy * dy;
+                AddBottomSnow(c->X, c->Mass * 1.15f);
+                if (c->Mass > 1.6f * d && sparkCount < 680)
+                    AddSpark(c->X, tbTop - snow[bin], Rnd(-0.7f, 0.7f) * d, -Rnd(0.6f, 1.5f) * d, 8f, 5, false);
+                pCl[i] = pCl[--clumpCount];
+            }
+        }
+
+        // 5. 飘雪主物理循环（先做 ledgeMinT..ledgeMaxT 纵轴快速裁剪，为 85% 雪花跳过多窗检测）
+        float damp = damp93, settle = 0.03f * dt, winCap = Math.Min(maxSnow, 11f * dpi);
+        bool fastWind = curInside && speed > 1.5f;
+        float pushVx = fastWind ? Native.Clamp(mvx * 0.16f, -5.5f, 5.5f) : 0f;
+        float swirl = (fastWind && speed > 14f) ? Math.Min(1.6f, (speed - 14f) * 0.045f) * Math.Sign(mvx + 0.01f) : 0f;
+        int ledgeCount = ledges.Count, ledgeMinT = H, ledgeMaxT = 0;
+        if (ledgeCount > 0 && winCap > 0f)
+        {
+            for (int li = 0; li < ledgeCount; li++) { int lt = ledges[li].T; if (lt < ledgeMinT) ledgeMinT = lt; if (lt > ledgeMaxT) ledgeMaxT = lt; }
+        }
+        float yLo = ledgeMinT - winCap - 2f, yHi = ledgeMaxT + 7f * dpi;
+
+        fixed (Flake* pFl = flakes)
+        for (int i = 0, n = flakes.Length; i < n; i++)
+        {
+            Flake* f = pFl + i;
+            if (fastWind)
+            {
+                float dx = f->X - lx, dy = f->Y - ly, d2 = dx * dx + dy * dy;
                 if (d2 < windR2 && d2 > 1f)
                 {
-                    float push = (1f - (float)Math.Sqrt(d2) / windR) * 0.32f;
-                    f.Vx += Native.Clamp(mvx * 0.16f, -5f, 5f) * push;
-                    f.Vy = Native.Clamp(f.Vy + mvy * 0.04f * push, -1.5f * dpi, 3.2f * dpi);
+                    float invD = 1f / (float)Math.Sqrt(d2), push = (1f - d2 * invD / windR) * 0.32f;
+                    f->Vx += pushVx * push;
+                    f->Vy = Native.Clamp(f->Vy + mvy * 0.04f * push, -1.6f * dpi, 3.2f * dpi);
+                    if (swirl != 0f) { f->Vx -= dy * invD * swirl * push * 2.2f; f->Vy += dx * invD * swirl * push * 1.4f; }
                 }
             }
-            f.Vx *= damp;
-            f.Vy += ((0.6f + (f.R / dpi) * 0.22f) * dpi - f.Vy) * settle;
-            f.Y += f.Vy * dt;
-            f.X += (f.Vx + (float)Math.Sin(t + f.Phase) * f.Drift) * dt;
-            if (f.X < -10) f.X = W + 10; else if (f.X > W + 10) f.X = -10;
+            f->Vx *= damp;
+            f->Vy += ((0.6f + f->R * invDpi * 0.22f) * dpi - f->Vy) * settle;
+            f->Y += f->Vy * dt;
+            f->X += (f->Vx + Native.FastSin(t + f->Phase) * f->Drift) * dt;
+            if (f->X < -10) f->X = W + 10; else if (f->X > W + 10) f->X = -10;
 
-            int bin = Native.Clamp((int)(f.X / BinW), 0, snow.Length - 1);
-            if (f.Y >= tbTop - snow[bin])
+            bool landed = false;
+            if (ledgeCount > 0 && winCap > 0f && f->Y >= yLo && f->Y <= yHi)
             {
-                if (!clearWaveActive && maxSnow > 0f && snow[bin] < maxSnow - 0.05f)
+                for (int li = 0; li < ledgeCount; li++)
                 {
-                    float amt = (1.6f + f.R * 0.55f) * Math.Max(0.15f, 1f - snow[bin] / (maxSnow * 1.05f));
-                    for (int d = -6; d <= 6; d++)
+                    var lg = ledges[li];
+                    if (f->X < lg.VisL + 3 || f->X > lg.VisR - 3 || f->Y < lg.T - winCap - 2 || f->Y > lg.T + 7f * dpi) continue;
+                    int wBin = Native.Clamp((int)((f->X - lg.L) * 0.25f), 0, lg.Snow.Length - 1);
+                    if (f->Y >= lg.T - lg.Snow[wBin])
                     {
-                        int j = bin + d;
-                        if (j >= 0 && j < snow.Length) snow[j] = Math.Min(maxSnow, snow[j] + amt * SnowKernel[d + 6]);
+                        if (lg.Snow[wBin] < winCap - 0.05f)
+                        {
+                            float amt = (1.35f + f->R * 0.45f) * Math.Max(0.18f, 1f - lg.Snow[wBin] / (winCap * 1.05f));
+                            int bMin = Math.Max(0, (lg.VisL - lg.L) >> 2), bMax = Math.Min(lg.Snow.Length - 1, (lg.VisR - lg.L) >> 2);
+                            for (int k = -4; k <= 4; k++) { int j = wBin + k; if (j >= bMin && j <= bMax) lg.Snow[j] = Math.Min(winCap, lg.Snow[j] + amt * SnowKernel[k + 6]); }
+                            lg.HasSnow = true;
+                        }
+                        *f = NewFlake(false); landed = true; break;
                     }
-                    snowDirty = true;
-                    if (snowSmoothTicks < 6) snowSmoothTicks = 6;
                 }
-                f = NewFlake(false);
             }
-            flakes[i] = f;
+            if (!landed)
+            {
+                int bin = Native.Clamp((int)(f->X * 0.25f), 0, snow.Length - 1);
+                if (f->Y >= tbTop - snow[bin]) { AddBottomSnow(f->X, 1.6f + f->R * 0.55f); *f = NewFlake(false); }
+            }
         }
 
-        // 拉普拉斯自然松弛：持续消除积雪表面生硬棱角
+        // 6. 拉普拉斯自然松弛消除棱角
         if (snowSmoothTicks > 0 && maxSnow > 0f && (smoothAcc += dt) >= 2f)
         {
             smoothAcc = 0f; snowSmoothTicks--;
             float prev = snow[0];
-            for (int i = 1; i < snow.Length - 1; i++)
-            {
-                float cur = snow[i];
-                snow[i] = prev * 0.25f + cur * 0.50f + snow[i + 1] * 0.25f;
-                prev = cur;
-            }
+            for (int i = 1; i < snow.Length - 1; i++) { float cur = snow[i]; snow[i] = prev * 0.25f + cur * 0.50f + snow[i + 1] * 0.25f; prev = cur; }
             snowDirty = true;
         }
     }
 
-    // 更新烟花波次与升空轨迹
+    // ========================================================================
+    // 多窗口顶边积雪同步：移动窗口时保留主体积雪，惯性滑移并让边缘雪掉落到窗口外
+    // ========================================================================
+    void SyncWindowLedges(List<Native.WinInfo> allWins, int tbTop)
+    {
+        for (int i = 0; i < ledges.Count; i++) ledges[i].Seen = false;
+
+        int minW = (int)(120 * dpi), minVisW = (int)(60 * dpi), minT = -(int)(4 * dpi), maxT = tbTop - (int)(32 * dpi);
+        for (int wi = 0; wi < allWins.Count; wi++)
+        {
+            var r = allWins[wi].Rect;
+            int nl = r.L - Left, nr = r.R - Left, nt = r.T - Top;
+            if (nr - nl < minW || nr <= 0 || nl >= W || nt < minT || nt > maxT) continue;
+
+            // 按 Z 序裁剪被更高层窗口遮挡的顶边区段
+            int vl = Math.Max(0, nl), vr = Math.Min(W, nr);
+            for (int hi = 0; hi < wi && vr - vl >= minVisW; hi++)
+            {
+                var hr = allWins[hi].Rect;
+                int ht = hr.T - Top, hb = hr.B - Top;
+                if (ht > nt + 4 || hb < nt - 2) continue;
+                int hl = hr.L - Left, hri = hr.R - Left;
+                if (hl <= vl && hri >= vr) { vl = vr; break; }
+                if (hl <= vl && hri > vl) vl = hri;
+                else if (hri >= vr && hl < vr) vr = hl;
+            }
+            if (vr - vl < minVisW) continue;
+
+            WinLedge found = null;
+            for (int i = 0; i < ledges.Count; i++) if (ledges[i].Hwnd == allWins[wi].Hwnd) { found = ledges[i]; break; }
+            if (found != null)
+            {
+                found.Seen = true;
+                int dL = nl - found.L, dR = nr - found.R, dy = nt - found.T;
+                if (dL != 0 || dR != 0 || dy != 0)
+                {
+                    // 站在该窗口顶部的活雪人随窗口同步移动，剧烈晃动时还会轻跳一下
+                    for (int mi = 0; mi < snowmanCount; mi++)
+                        if (snowmen[mi].WinHwnd == found.Hwnd)
+                        {
+                            snowmen[mi].X = Native.Clamp(snowmen[mi].X + dL, 26f * dpi, W - 26f * dpi);
+                            snowmen[mi].TargetX = Native.Clamp(snowmen[mi].TargetX + dL, 26f * dpi, W - 26f * dpi);
+                            if (Math.Abs(snowmen[mi].Y - found.T) < 8f * dpi) snowmen[mi].Y += dy;
+                            if (Math.Abs(dL) + Math.Abs(dy) > 18) snowmen[mi].Vy = Math.Min(snowmen[mi].Vy, -2.5f * dpi);
+                        }
+                    if (found.HasSnow) MoveLedgeSnow(found, nl, nr, nt, dL, dR, dy);
+                    else
+                    {
+                        int need = Math.Max(2, (nr - nl) / BinW + 2);
+                        if (found.Snow.Length < need) found.Snow = new float[need];
+                    }
+                    found.L = nl; found.R = nr; found.T = nt;
+                }
+                found.VisL = vl; found.VisR = vr;
+            }
+            else if (ledges.Count < 8)
+            {
+                ledges.Add(new WinLedge { Hwnd = allWins[wi].Hwnd, L = nl, R = nr, T = nt, VisL = vl, VisR = vr, Snow = new float[(nr - nl) / BinW + 2], Seen = true });
+            }
+        }
+
+        // 窗口关闭或最小化：原有积雪化为真实雪块全部坠落到下方积雪
+        for (int i = ledges.Count - 1; i >= 0; i--)
+        {
+            if (ledges[i].Seen) continue;
+            if (ledges[i].HasSnow) TriggerLedgeAvalanche(ledges[i], 0, ledges[i].Snow.Length - 1, 24);
+            ledges.RemoveAt(i);
+        }
+    }
+
+    // 移动或缩放窗口时处理积雪：主体积雪紧跟窗口不消失，边缘雪因惯性/裁剪溢出窗口外并掉到底部积雪
+    void MoveLedgeSnow(WinLedge lg, int nl, int nr, int nt, int dL, int dR, int dy)
+    {
+        float[] s = lg.Snow;
+        int len = s.Length;
+        bool resized = Math.Abs(dL - dR) > 2;
+
+        if (resized)
+        {
+            // 缩放窗口：保留重合区积雪，裁掉的左右边缘积雪直接掉落到窗口外
+            int need = Math.Max(2, (nr - nl) / BinW + 2);
+            var next = new float[need];
+            int shift = (int)Math.Round(dL * 0.25f);
+            bool any = false;
+            for (int b = 0; b < len; b++)
+            {
+                float h = s[b];
+                if (h <= 0.15f) continue;
+                int nb = b - shift;
+                if ((uint)nb < (uint)need) { next[nb] = h; any = true; }
+                else
+                {
+                    float dir = nb < 0 ? -1f : 1f;
+                    EmitSnowClump((nb < 0 ? nl : nr) + dir * (2f + (float)rng.NextDouble() * 8f) * dpi,
+                        nt - h * 0.4f, dir * (0.9f + (float)rng.NextDouble() * 1.6f) * dpi, (0.3f + (float)rng.NextDouble()) * dpi, h * 0.65f);
+                }
+            }
+            lg.Snow = next; lg.HasSnow = any;
+            return;
+        }
+
+        // 平移拖拽窗口：水平移动产生惯性滑移，越过窗角的雪直接滑出窗外；同时两边缘按速度自然崩落碎雪
+        int move = Math.Abs(dL) + Math.Abs(dy);
+        if (dL != 0)
+        {
+            lg.SlideAcc += -dL * 0.24f;
+            int step = Native.Clamp((int)(lg.SlideAcc * 0.25f), -4, 4);
+            if (step != 0)
+            {
+                lg.SlideAcc -= step * BinW;
+                bool toLeft = step < 0;
+                int sh = Math.Min(Math.Abs(step), len - 1), bStart = toLeft ? 0 : len - sh;
+                float dir = toLeft ? -1f : 1f, edgeX = toLeft ? nl : nr, spdBoost = Math.Min(4.2f, Math.Abs(dL) * 0.14f);
+                for (int b = bStart; b < bStart + sh; b++)
+                    if (s[b] > 0.25f)
+                        EmitSnowClump(edgeX + dir * Rnd(2f, 11f) * dpi, nt - s[b] * 0.4f, dir * (1.3f + spdBoost + Rnd(0f, 1.4f)) * dpi, Rnd(0.2f, 1.3f) * dpi, s[b] * 0.72f);
+                if (toLeft) { Array.Copy(s, sh, s, 0, len - sh); Array.Clear(s, len - sh, sh); }
+                else { Array.Copy(s, 0, s, sh, len - sh); Array.Clear(s, 0, sh); }
+            }
+        }
+
+        if (move >= 2)
+        {
+            int edgeSpan = Native.Clamp(4 + (move >> 2), 4, Math.Min(14, len >> 1));
+            float frac = Native.Clamp(move * 0.017f, 0.05f, 0.34f);
+            // 水平拖动时仅从尾侧边缘掉落（确保雪块永不被前进中的窗口吞没）；纯垂直拖动时两侧边缘同步外抛掉落
+            bool vertDom = Math.Abs(dy) > Math.Abs(dL);
+            if (dL > 0 || vertDom) ShedEdgeBins(s, 0, edgeSpan, nl, nt, -1f, frac, move);
+            if (dL < 0 || vertDom) ShedEdgeBins(s, len - 1 - edgeSpan, len - 1, nr, nt, 1f, frac, move);
+        }
+
+        bool leftAny = false;
+        for (int b = 0; b < len; b++) if (s[b] > 0.15f) { leftAny = true; break; }
+        lg.HasSnow = leftAny;
+    }
+
+    // 剥离窗口左/右边缘一定比例的积雪，化作掉落到窗口之外的真实雪块并柔化残留雪坡
+    void ShedEdgeBins(float[] s, int b0, int b1, int edgeX, int topY, float dir, float frac, int move)
+    {
+        float d = dpi, accMass = 0f;
+        int span = Math.Max(1, b1 - b0);
+        for (int b = b0; b <= b1; b++)
+        {
+            float h = s[b];
+            if (h <= 0.2f) continue;
+            float w = dir < 0 ? 1f - (b - b0) / (float)(span + 1) : 1f - (b1 - b) / (float)(span + 1);
+            float drop = h * frac * (0.45f + 0.75f * w);
+            s[b] = h - drop < 0.12f ? 0f : h - drop;
+            accMass += drop;
+            if (accMass >= 1.15f * d)
+            {
+                EmitSnowClump(edgeX + dir * Rnd(3f, 12f) * d, topY - h * 0.35f,
+                    dir * (1.3f + Math.Min(3.5f, move * 0.10f) + Rnd(0f, 1.5f)) * d, Rnd(0.25f, 1.35f) * d, Math.Min(3.2f * d, accMass * 0.85f));
+                accMass = 0f;
+            }
+        }
+        if (accMass >= 0.35f)
+            EmitSnowClump(edgeX + dir * Rnd(3f, 10f) * d, topY - 2f * d, dir * Rnd(1.2f, 2.6f) * d, Rnd(0.3f, 1.3f) * d, accMass * 0.85f);
+        // 轻度柔化残留边缘雪坡，避免生硬切口
+        for (int b = Math.Max(1, b0); b <= Math.Min(s.Length - 2, b1); b++) s[b] = s[b - 1] * 0.2f + s[b] * 0.6f + s[b + 1] * 0.2f;
+    }
+
+    // 窗口积雪雪崩（扫雪/雪球砸中/关窗）：转化为真实下落雪块，最终落到底部形成积雪
+    void TriggerLedgeAvalanche(WinLedge lg, int b0, int b1, int maxClumps)
+    {
+        int emitted = 0, end = Math.Min(lg.Snow.Length - 1, b1);
+        for (int b = Math.Max(0, b0); b <= end && emitted < maxClumps; b += 2)
+        {
+            float h = lg.Snow[b];
+            if (h < 0.6f) continue;
+            EmitSnowClump(lg.L + b * BinW, lg.T - h * 0.5f,
+                ((float)rng.NextDouble() - 0.5f) * 2.4f * dpi, (0.3f + (float)rng.NextDouble() * 1.5f) * dpi, Math.Min(3.0f * dpi, h * 0.6f));
+            emitted++;
+        }
+    }
+
+    // ========================================================================
+    // 摸鱼玩法更新：Alt+左键雪球弹弓、礼盒、圣诞老人雪橇与活雪人 AI
+    // ========================================================================
+    void UpdatePlayFeatures(int tbTop, bool curInside, float lx, float ly, float mvx, float mvy, bool down, bool clicked, bool altDown, float dt)
+    {
+        float speed = (float)Math.Sqrt(mvx * mvx + mvy * mvy) / Math.Max(0.4f, dt);
+
+        if (altDown && clicked && curInside) { aiming = true; aimX = aimCurX = lx; aimY = aimCurY = ly; }
+        if (aiming)
+        {
+            aimCurX = lx; aimCurY = ly;
+            if (!down)
+            {
+                aiming = false;
+                float dx = aimX - aimCurX, dy = aimY - aimCurY, dist = (float)Math.Sqrt(dx * dx + dy * dy);
+                if (dist > 10f * dpi && snowballCount < snowballs.Length)
+                {
+                    float sc = Math.Min(dist, 190f * dpi) / dist * 0.145f;
+                    snowballs[snowballCount++] = new Snowball { X = aimX, Y = aimY, Vx = dx * sc, Vy = dy * sc };
+                    Pop(aimX, aimY, 5, 6, 1.8f, 0.35f);
+                }
+            }
+        }
+
+        if (simTime >= nextGiftTime && giftCount < 1) { SpawnGiftBox(); nextGiftTime = simTime + rng.Next(450, 820); }
+        for (int i = giftCount - 1; i >= 0; i--)
+        {
+            gifts[i].X += gifts[i].Vx * dt; gifts[i].Phase += 0.08f * dt;
+            gifts[i].Y += Native.FastSin(gifts[i].Phase) * 0.45f * dpi * dt;
+            if (gifts[i].X < -60f * dpi || gifts[i].X > W + 60f * dpi) gifts[i] = gifts[--giftCount];
+        }
+
+        if (!sleighActive && simTime >= nextSleighTime) { SpawnSleigh(); nextSleighTime = simTime + rng.Next(1200, 1900); }
+        if (sleighActive)
+        {
+            sleighX += sleighVx * dt; sleighPhase += 0.11f * dt;
+            sleighY += Native.FastSin(sleighPhase) * 0.55f * dpi * dt;
+            if ((((int)simTime) & 1) == 0) AddSpark(sleighX - Math.Sign(sleighVx) * 26f * dpi, sleighY + 4f * dpi, -sleighVx * 0.12f, 0.2f * dpi, 14f, 0, false);
+            if (!sleighDropped && Math.Abs(sleighX - W * 0.5f) < 60f * dpi) { sleighDropped = true; SpawnGiftAt(sleighX, sleighY + 14f * dpi, sleighVx > 0f); }
+            if (sleighX < -90f * dpi || sleighX > W + 90f * dpi) sleighActive = false;
+        }
+
+        // 飞行雪球物理及五类碰撞
+        float giftR2 = (32f * dpi) * (32f * dpi), manR2 = (26f * dpi) * (26f * dpi);
+        for (int i = snowballCount - 1; i >= 0; i--)
+        {
+            var sb = snowballs[i];
+            sb.X += sb.Vx * dt; sb.Y += sb.Vy * dt; sb.Vy += 0.32f * dpi * dt;
+            if ((((int)simTime + i) & 1) == 0) AddSpark(sb.X, sb.Y, -sb.Vx * 0.08f, -sb.Vy * 0.08f, 7f, 5, false);
+
+            bool hit = false;
+            if (sleighActive && Math.Abs(sb.X - sleighX) < 38f * dpi && Math.Abs(sb.Y - sleighY) < 22f * dpi)
+            {
+                SpawnBurst(sleighX, sleighY, 0, 42, 4.8f, 1.0f, true, false);
+                Pop(sleighX - 42f * dpi, sleighY + 10f * dpi, 1, 24, 3.6f, 0.8f);
+                Pop(sleighX + 42f * dpi, sleighY + 10f * dpi, 3, 24, 3.6f, 0.8f);
+                if (giftDropCount < giftDrops.Length) giftDrops[giftDropCount++] = new GiftDrop { X = sleighX, Y = sleighY, Vy = -4f * dpi, ForceHat = 4 };
+                app.PlayChime(1); sleighActive = false; hit = true;
+            }
+            if (!hit)
+            {
+                for (int gi = giftCount - 1; gi >= 0; gi--)
+                {
+                    float dx = sb.X - gifts[gi].X, dy = sb.Y - gifts[gi].Y;
+                    if (dx * dx + dy * dy >= giftR2) continue;
+                    SpawnBurst(gifts[gi].X, gifts[gi].Y, (byte)rng.Next(FwPalette.Length), 36, 4.2f, 0.9f, true, false);
+                    if (giftDropCount < giftDrops.Length) giftDrops[giftDropCount++] = new GiftDrop { X = gifts[gi].X, Y = gifts[gi].Y, Vx = Rnd(-1.5f, 1.5f) * dpi, Vy = -3.5f * dpi };
+                    gifts[gi] = gifts[--giftCount];
+                    app.PlayChime(1);
+                    if (++giftCombo >= 2) { giftCombo = 0; SpawnSleigh(); }
+                    hit = true; break;
+                }
+            }
+            if (!hit)
+            {
+                for (int li = 0; li < ledges.Count; li++)
+                {
+                    var lg = ledges[li];
+                    if (sb.X < lg.VisL || sb.X > lg.VisR || Math.Abs(sb.Y - lg.T) >= 16f * dpi) continue;
+                    int cBin = Native.Clamp((int)((sb.X - lg.L) * 0.25f), 0, lg.Snow.Length - 1);
+                    int b0 = Math.Max(0, cBin - 10), b1 = Math.Min(lg.Snow.Length - 1, cBin + 10);
+                    TriggerLedgeAvalanche(lg, b0, b1, 18);
+                    for (int j = b0; j <= b1; j++) lg.Snow[j] *= 0.15f;
+                    Pop(sb.X, lg.T, 5, 10, 2.2f, 0.45f); app.PlayChime(3); hit = true; break;
+                }
+            }
+            if (!hit)
+            {
+                for (int mi = 0; mi < snowmanCount; mi++)
+                {
+                    float dx = sb.X - snowmen[mi].X, dy = sb.Y - (snowmen[mi].Y - 24f * dpi);
+                    if (dx * dx + dy * dy >= manR2) continue;
+                    snowmen[mi].DizzyTimer = 42f; snowmen[mi].Sleeping = false; snowmen[mi].IdleTimer = 0f;
+                    snowmen[mi].Vy = -4.6f * dpi; snowmen[mi].Vx = Native.Clamp(sb.Vx * 0.25f, -4f * dpi, 4f * dpi);
+                    Pop(snowmen[mi].X, snowmen[mi].Y - 26f * dpi, 5, 12, 2.5f, 0.5f); app.PlayChime(3); hit = true; break;
+                }
+            }
+            if (!hit && sb.Y >= tbTop - 2f * dpi) { Pop(sb.X, tbTop - 2f * dpi, 5, 8, 2.0f, 0.4f); AddBottomSnow(sb.X, 3.2f * dpi); hit = true; }
+            if (!hit && (sb.X < 6f * dpi || sb.X > W - 6f * dpi || sb.Y < 6f * dpi))
+            {
+                ShatterFrostAt(Native.Clamp(sb.X, 4f, W - 4f), Native.Clamp(sb.Y, 4f, H - 4f));
+                hit = true;
+            }
+            if (hit || sb.X < -40f * dpi || sb.X > W + 40f * dpi || sb.Y > H + 40f * dpi) snowballs[i] = snowballs[--snowballCount];
+            else snowballs[i] = sb;
+        }
+
+        // 换装金色光球飞向最近雪人
+        for (int i = giftDropCount - 1; i >= 0; i--)
+        {
+            var gd = giftDrops[i];
+            if (snowmanCount == 0) SpawnSnowmanAt(gd.X, tbTop, 1, true);
+            int best = 0; float bestD = float.MaxValue;
+            for (int m = 0; m < snowmanCount; m++) { float d = Math.Abs(snowmen[m].X - gd.X); if (d < bestD) { bestD = d; best = m; } }
+            float dx = snowmen[best].X - gd.X, dy = (snowmen[best].Y - 28f * dpi) - gd.Y;
+            float dist = (float)Math.Sqrt(dx * dx + dy * dy);
+            if (dist < 22f * dpi)
+            {
+                snowmen[best].HatIdx = gd.ForceHat > 0 ? (byte)(gd.ForceHat - 1) : (byte)((snowmen[best].HatIdx + 1) % 5);
+                snowmen[best].CelebrateTimer = 36f; snowmen[best].Sleeping = false; snowmen[best].IdleTimer = 0f; snowmen[best].Vy = -5.2f * dpi;
+                Pop(snowmen[best].X, snowmen[best].Y - 30f * dpi, 0, 22, 3.2f, 0.7f); app.PlayChime(2);
+                giftDrops[i] = giftDrops[--giftDropCount]; continue;
+            }
+            gd.Vx = (gd.Vx + (dx / Math.Max(1f, dist)) * 1.15f * dpi * dt) * 0.90f;
+            gd.Vy = (gd.Vy + (dy / Math.Max(1f, dist)) * 1.15f * dpi * dt) * 0.90f;
+            gd.X += gd.Vx * dt; gd.Y += gd.Vy * dt;
+            AddSpark(gd.X, gd.Y, Rnd(-0.5f, 0.5f) * dpi, -0.5f * dpi, 10f, 0, false);
+            giftDrops[i] = gd;
+        }
+
+        // 活雪人 AI（指针直接修改零越界检查 + 精简 IL）
+        float petR2 = (34f * dpi) * (34f * dpi), playR2 = (200f * dpi) * (200f * dpi);
+        fixed (Snowman* pMen = snowmen)
+        for (int i = 0; i < snowmanCount; i++)
+        {
+            Snowman* m = pMen + i;
+            if (m->DizzyTimer > 0f) m->DizzyTimer = Math.Max(0f, m->DizzyTimer - dt);
+            if (m->CelebrateTimer > 0f) m->CelebrateTimer = Math.Max(0f, m->CelebrateTimer - dt);
+
+            float groundY = tbTop;
+            WinLedge curLedge = null;
+            if (m->WinHwnd != IntPtr.Zero)
+            {
+                for (int li = 0; li < ledges.Count; li++)
+                    if (ledges[li].Hwnd == m->WinHwnd && m->X >= ledges[li].VisL + 14f * dpi && m->X <= ledges[li].VisR - 14f * dpi) { curLedge = ledges[li]; break; }
+                if (curLedge != null) groundY = curLedge.T; else m->WinHwnd = IntPtr.Zero;
+            }
+
+            float mdx = lx - m->X, mdy = ly - (m->Y - 26f * dpi), md2 = mdx * mdx + mdy * mdy;
+            if (curInside && speed > 1.2f && speed < 22f && md2 < petR2 && m->DizzyTimer <= 0f)
+            {
+                m->PetAcc += dt; m->Sleeping = false; m->IdleTimer = 0f;
+                if (m->PetAcc > 10f)
+                {
+                    m->PetAcc = 0f; m->CelebrateTimer = 22f; m->Vy = -3.8f * dpi;
+                    Pop(m->X, m->Y - 38f * dpi, 4, 10, 2.0f, 0.55f); app.PlayChime(2);
+                }
+            }
+            else if (m->PetAcc > 0f) m->PetAcc = Math.Max(0f, m->PetAcc - 0.5f * dt);
+
+            bool mousePlay = curInside && speed > 2.2f && md2 < playR2;
+            if (mousePlay && m->DizzyTimer <= 0f)
+            {
+                m->Sleeping = false; m->IdleTimer = 0f;
+                m->TargetX = Native.Clamp(lx, 32f * dpi, W - 32f * dpi);
+                if (Math.Abs(m->Y - groundY) < 2f && Math.Abs(mdx) < 55f * dpi && rng.Next(24) == 0) m->Vy = -3.8f * dpi;
+            }
+            else if (m->DizzyTimer <= 0f && m->CelebrateTimer <= 0f)
+            {
+                m->IdleTimer += dt;
+                if (m->IdleTimer > 260f) m->Sleeping = true;
+                else if (Math.Abs(m->TargetX - m->X) < 10f * dpi && rng.Next(75) == 0)
+                {
+                    m->TargetX = curLedge != null
+                        ? curLedge.VisL + 24f * dpi + Rnd() * Math.Max(10f, (curLedge.VisR - curLedge.VisL) - 48f * dpi)
+                        : 48f * dpi + Rnd() * Math.Max(40f, W - 96f * dpi);
+                    if (ledges.Count > 0 && rng.Next(4) == 0)
+                        for (int li = 0; li < ledges.Count; li++)
+                        {
+                            var lg = ledges[li];
+                            if (lg.Hwnd != m->WinHwnd && m->Y - lg.T > 20f * dpi && m->Y - lg.T < 260f * dpi && m->X >= lg.VisL + 20f * dpi && m->X <= lg.VisR - 20f * dpi)
+                            { m->WinHwnd = lg.Hwnd; m->Vy = -6.2f * dpi; break; }
+                        }
+                }
+            }
+
+            if (!m->Sleeping && m->DizzyTimer <= 0f)
+            {
+                float diff = m->TargetX - m->X;
+                if (Math.Abs(diff) > 6f * dpi) { m->Vx += (Math.Sign(diff) * (mousePlay ? 2.6f : 1.15f) * dpi - m->Vx) * 0.18f * dt; m->HopPhase += (mousePlay ? 0.36f : 0.20f) * dt; }
+                else { m->Vx *= 0.8f; m->HopPhase *= 0.85f; }
+            }
+            else m->Vx *= damp85;
+
+            m->X = Native.Clamp(m->X + m->Vx * dt, 26f * dpi, W - 26f * dpi);
+            m->Vy += 0.34f * dpi * dt; m->Y += m->Vy * dt;
+            if (m->Y >= groundY) { m->Y = groundY; m->Vy = (m->CelebrateTimer > 0f) ? -3.4f * dpi : 0f; }
+        }
+    }
+
+    // 极速光栅化所有可见窗口顶边积雪（空桶 4px 跳步 + 透明目标直写跳过混合）
+    void RenderAllWinSnow()
+    {
+        if (ledges.Count == 0) return;
+        uint* dst = (uint*)dibBits;
+        int maxH = (int)Math.Ceiling(12f * dpi);
+        float invFade = 1f / (2.0f * dpi);
+
+        for (int li = 0; li < ledges.Count; li++)
+        {
+            var lg = ledges[li];
+            if (!lg.HasSnow) continue;
+            int x0 = Math.Max(0, lg.VisL), x1 = Math.Min(W, lg.VisR);
+            if (x1 <= x0) continue;
+            RecordClear(x0, lg.T - maxH - 2, x1 - x0, maxH + 4);
+
+            int maxIdx = lg.Snow.Length - 2, ey = Math.Min(H, lg.T + 2);
+            for (int x = x0; x < x1; x++)
+            {
+                float fx = (x - lg.L) * 0.25f;
+                int bi = Native.Clamp((int)fx, 0, maxIdx);
+                float h0 = lg.Snow[bi], h1 = lg.Snow[bi + 1];
+                if (h0 <= 0.2f && h1 <= 0.2f) continue;
+                float h = h0 + (h1 - h0) * (fx - bi);
+                if (h <= 0.2f) continue;
+                float fade = h * invFade; if (fade > 1f) fade = 1f;
+                float yTop = Math.Max(0f, lg.T - h);
+                int iy = (int)yTop;
+                if ((uint)iy < (uint)H)
+                {
+                    uint a = (uint)(220 * (1f - (yTop - iy)) * fade);
+                    if (a > 4) { uint px = (a << 24) | (a << 16) | (a << 8) | a; uint d = dst[iy * W + x]; dst[iy * W + x] = d == 0 ? px : BlendOver(px, d); }
+                }
+                float invSpan = 1f / Math.Max(1f, ey - yTop);
+                for (int y = Math.Max(0, iy + 1); y < ey; y++)
+                {
+                    float t = (y - yTop) * invSpan;
+                    uint a = (uint)((228 - 28 * t) * fade);
+                    uint px = (a << 24) | ((uint)((255 - 38 * t) * a / 255f) << 16) | ((uint)((255 - 18 * t) * a / 255f) << 8) | (uint)((255 - 4 * t) * a / 255f);
+                    uint d = dst[y * W + x];
+                    dst[y * W + x] = d == 0 ? px : BlendOver(px, d);
+                }
+            }
+        }
+    }
+
+    void RenderPlayFeatures()
+    {
+        if (!app.PlayMode) return;
+        RenderAllWinSnow();
+        for (int i = 0; i < clumpCount; i++)
+        {
+            var sp = flakeSprites[clumps[i].SpriteIdx];
+            Blit(sp, (int)clumps[i].X - sp.Half, (int)clumps[i].Y - sp.Half, 255, true);
+        }
+        if (sleighActive) { var sp = sleighSprites[sleighVx >= 0f ? 0 : 1]; Blit(sp, (int)sleighX - sp.Half, (int)sleighY - (sp.H >> 1), 255, true); }
+        for (int i = 0; i < giftCount; i++) { var sp = giftSprites[gifts[i].Style]; Blit(sp, (int)gifts[i].X - sp.Half, (int)gifts[i].Y - (sp.H >> 1), 255, true); }
+        for (int i = 0; i < giftDropCount; i++) { var sp = starSprites[2]; Blit(sp, (int)giftDrops[i].X - sp.Half, (int)giftDrops[i].Y - sp.Half, 255, true); }
+        for (int i = 0; i < snowmanCount; i++)
+        {
+            var m = snowmen[i]; var sp = snowmanSprites[m.HatIdx];
+            float bob = m.Sleeping ? Native.FastSin(simTime * 0.08f) * 1.2f * dpi : Math.Abs(Native.FastSin(m.HopPhase)) * 5.2f * dpi;
+            float wob = m.DizzyTimer > 0f ? Native.FastSin(m.DizzyTimer * 0.8f) * 4.5f * dpi : 0f;
+            Blit(sp, (int)(m.X + wob) - sp.Half, (int)(m.Y - bob) - sp.H + (int)(2f * dpi), 255, true);
+            if (m.DizzyTimer > 0f)
+            {
+                float ang = simTime * 0.35f;
+                for (int k = 0; k < 2; k++)
+                {
+                    float a2 = ang + k * 3.14159f;
+                    Blit(starSprites[0], (int)(m.X + Native.FastCos(a2) * 14f * dpi) - starSprites[0].Half, (int)(m.Y - sp.H + Native.FastSin(a2) * 4f * dpi) - starSprites[0].Half, 230, true);
+                }
+            }
+        }
+        if (rollCharge > 0.08f) Blit(snowballSprite, (int)rollX - snowballSprite.Half, (int)rollY - snowballSprite.Half, (uint)Native.Clamp((int)(120 + rollCharge * 135), 0, 255), true);
+        if (aiming)
+        {
+            float dx = aimX - aimCurX, dy = aimY - aimCurY, dist = (float)Math.Sqrt(dx * dx + dy * dy);
+            DrawTrail(aimCurX, aimCurY, aimX, aimY, FwPalette[3], 175);
+            Blit(snowballSprite, (int)aimX - snowballSprite.Half, (int)aimY - snowballSprite.Half, 255, true);
+            if (dist > 10f * dpi)
+            {
+                float sc = Math.Min(dist, 190f * dpi) / dist * 0.145f, vx = dx * sc, vy = dy * sc;
+                for (int k = 1; k <= 12; k++)
+                {
+                    float t = k * 3.0f; var dot = sparkSprites[(k & 1) == 0 ? 0 : 3];
+                    Blit(dot, (int)(aimX + vx * t) - dot.Half, (int)(aimY + vy * t + 0.16f * dpi * t * t) - dot.Half, (uint)(235 - k * 14), true);
+                }
+            }
+        }
+        for (int i = 0; i < snowballCount; i++) Blit(snowballSprite, (int)snowballs[i].X - snowballSprite.Half, (int)snowballs[i].Y - snowballSprite.Half, 255, true);
+    }
+
     void UpdateFireworks(int tbTop, float dt)
     {
-        if (showWavesLeft > 0 && simTime >= showNextTime)
+        if (showWavesLeft > 0 && simTime >= showNextTime) { showWavesLeft--; LaunchSalvo(showWavesLeft == 0 ? 5 : 3, tbTop - 6f * dpi, true); showNextTime = simTime + 11f; }
+        else if (simTime >= nextFwTime && rocketCount < 4) { LaunchSalvo(rng.Next(2) == 0 ? 2 : 1, tbTop - 6f * dpi, false); nextFwTime = simTime + rng.Next(130, 260); }
+        for (int i = rocketCount - 1; i >= 0; i--)
         {
-            showWavesLeft--;
-            LaunchSalvo(showWavesLeft == 0 ? 5 : 3, tbTop - 6f * dpi, true);
-            showNextTime = simTime + 11f;
-        }
-        else if (simTime >= nextFwTime && rockets.Count < 4)
-        {
-            LaunchSalvo(rng.Next(2) == 0 ? 2 : 1, tbTop - 6f * dpi, false);
-            nextFwTime = simTime + rng.Next(130, 260);
-        }
-
-        for (int i = rockets.Count - 1; i >= 0; i--)
-        {
-            var r = rockets[i];
-            r.X += r.Vx * dt; r.Y += r.Vy * dt; r.Vy += 0.16f * dpi * dt;
-            if (r.Y <= r.TargetY || r.Vy >= -0.8f * dpi)
+            rockets[i].X += rockets[i].Vx * dt; rockets[i].Y += rockets[i].Vy * dt; rockets[i].Vy += 0.16f * dpi * dt;
+            if (rockets[i].Y <= rockets[i].TargetY || rockets[i].Vy >= -0.8f * dpi)
             {
+                var r = rockets[i];
                 SpawnBurst(r.X, r.Y, r.ColIdx, r.Style == 2 ? 42 : (r.Style == 1 ? 34 : 26), r.Style == 2 ? 4.8f : 3.9f, 1.0f, r.Style >= 1, true);
-                rockets.RemoveAt(i);
+                rockets[i] = rockets[--rocketCount];
             }
-            else rockets[i] = r;
         }
     }
 
-    // 独立更新火花/魔法粒子物理运动与生命周期（不受隐藏烟花开关影响）
     void UpdateSparks(float dt)
     {
-        if (sparks.Count == 0) return;
-        float drag = (float)Math.Pow(0.955, dt);
-        for (int i = sparks.Count - 1; i >= 0; i--)
+        float drag = drag955, grav = 0.085f * dpi * dt;
+        fixed (Spark* p = sparks)
+        for (int i = sparkCount - 1; i >= 0; i--)
         {
-            var s = sparks[i];
-            s.X += s.Vx * dt; s.Y += s.Vy * dt;
-            s.Vx *= drag; s.Vy = s.Vy * drag + 0.085f * dpi * dt;
-            s.Life -= dt;
-            if (s.Life <= 0f) sparks.RemoveAt(i); else sparks[i] = s;
+            Spark* s = p + i;
+            s->X += s->Vx * dt; s->Y += s->Vy * dt;
+            s->Vx *= drag; s->Vy = s->Vy * drag + grav;
+            if ((s->Life -= dt) <= 0f) p[i] = p[--sparkCount];
         }
     }
 
-    // 零 GDI+ 抗锯齿积雪条带直接光栅化（含薄边缘平滑羽化与淡蓝阴影渐变）
     void RefreshSnowCache()
     {
         snowDirty = false;
         Array.Clear(snowPix, 0, snowPix.Length);
-        hasSnow = false;
+        hasSnow = false; snowMinY = snowStripH;
         for (int i = 0; i < snow.Length; i++) if (snow[i] > 0.35f) { hasSnow = true; break; }
         if (!hasSnow) return;
 
-        float baseY = snowStripH - 1f, invBin = 1f / BinW;
+        float baseY = snowStripH - 1f, invFade = 1f / (2.4f * dpi);
         int maxIdx = snow.Length - 2;
         for (int x = 0; x < W; x++)
         {
-            float fx = x * invBin;
+            float fx = x * 0.25f;
             int bi = (int)fx; if (bi > maxIdx) bi = maxIdx;
             float h = snow[bi] + (snow[bi + 1] - snow[bi]) * (fx - bi);
             if (h <= 0.12f) continue;
 
-            float fade = Math.Min(1f, h / (2.4f * dpi));
+            float fade = h * invFade; if (fade > 1f) fade = 1f;
             float yTop = Math.Max(0f, baseY - h);
             int iy = (int)yTop;
+            if (iy < snowMinY) snowMinY = Math.Max(0, iy);
             float cov = (1f - (yTop - iy)) * fade;
-            if (iy >= 0 && iy < snowStripH && cov > 0.02f)
-            {
-                uint a = (uint)(220 * cov);
-                snowPix[iy * W + x] = (a << 24) | (a << 16) | (a << 8) | a;
-            }
+            if ((uint)iy < (uint)snowStripH && cov > 0.02f) { uint a = (uint)(220 * cov); snowPix[iy * W + x] = (a << 24) | (a << 16) | (a << 8) | a; }
+            float invSpan = 1f / Math.Max(1f, snowStripH - yTop);
             for (int y = Math.Max(0, iy + 1); y < snowStripH; y++)
             {
-                float t = (y - yTop) / Math.Max(1f, snowStripH - yTop);
+                float t = (y - yTop) * invSpan;
                 uint a = (uint)((225 - 30 * t) * fade);
-                uint r = (uint)((255 - 42 * t) * a / 255f);
-                uint g = (uint)((255 - 22 * t) * a / 255f);
-                uint bl = (uint)((255 - 5 * t) * a / 255f);
-                snowPix[y * W + x] = (a << 24) | (r << 16) | (g << 8) | bl;
+                snowPix[y * W + x] = (a << 24) | ((uint)((255 - 42 * t) * a / 255f) << 16) | ((uint)((255 - 22 * t) * a / 255f) << 8) | (uint)((255 - 5 * t) * a / 255f);
             }
         }
     }
 
     // ========================================================================
-    // SWAR 高速像素混合、脏矩形局部擦除与合成输出
+    // SWAR 高速混合、零 P/Invoke 小框擦除与图层合成输出
     // ========================================================================
     static uint BlendOver(uint src, uint dst)
     {
         uint sa = src >> 24;
         if (sa == 255 || dst == 0) return src;
         uint inv = 255u - sa;
-        uint rb = (((dst & 0x00FF00FFu) * inv + 0x00800080u) >> 8) & 0x00FF00FFu;
-        uint ag = (((dst >> 8) & 0x00FF00FFu) * inv + 0x00800080u) & 0xFF00FF00u;
-        return src + rb + ag;
+        return src + ((((dst & 0x00FF00FFu) * inv + 0x00800080u) >> 8) & 0x00FF00FFu)
+                   + ((((dst >> 8) & 0x00FF00FFu) * inv + 0x00800080u) & 0xFF00FF00u);
     }
 
     static uint ScalePremul(uint px, uint alpha255)
     {
-        uint rb = (((px & 0x00FF00FFu) * alpha255 + 0x00800080u) >> 8) & 0x00FF00FFu;
-        uint ag = (((px >> 8) & 0x00FF00FFu) * alpha255 + 0x00800080u) & 0xFF00FF00u;
-        return rb | ag;
+        return ((((px & 0x00FF00FFu) * alpha255 + 0x00800080u) >> 8) & 0x00FF00FFu)
+             | ((((px >> 8) & 0x00FF00FFu) * alpha255 + 0x00800080u) & 0xFF00FF00u);
     }
 
     void RecordClear(int x, int y, int w, int h)
@@ -1403,7 +2176,6 @@ unsafe class ScreenOverlay : Form
         if (x1 > x0 && y1 > y0) clearBoxes[clearCount++] = new ClearBox { X = x0, Y = y0, W = x1 - x0, H = y1 - y0 };
     }
 
-    // 将预乘精灵混合到 DIB 缓冲并记录下帧待擦除脏矩形
     void Blit(Sprite sp, int dstX, int dstY, uint alpha255, bool trackClear)
     {
         int x0 = dstX < 0 ? -dstX : 0, y0 = dstY < 0 ? -dstY : 0;
@@ -1412,48 +2184,93 @@ unsafe class ScreenOverlay : Form
         if (trackClear) RecordClear(dstX + x0, dstY + y0, x1 - x0, y1 - y0);
 
         uint* dstBase = (uint*)dibBits;
+        bool full = alpha255 >= 250;
         fixed (uint* srcBase = sp.Pix)
         {
             for (int sy = y0; sy < y1; sy++)
             {
                 uint* sRow = srcBase + sy * sp.W, dRow = dstBase + (dstY + sy) * W + dstX;
-                if (alpha255 >= 250)
-                    for (int sx = x0; sx < x1; sx++) { uint s = sRow[sx]; if (s != 0) dRow[sx] = BlendOver(s, dRow[sx]); }
-                else
-                    for (int sx = x0; sx < x1; sx++) { uint s = sRow[sx]; if (s != 0) dRow[sx] = BlendOver(ScalePremul(s, alpha255), dRow[sx]); }
+                for (int sx = x0; sx < x1; sx++)
+                {
+                    uint s = sRow[sx];
+                    if (s == 0) continue;
+                    if (!full) s = ScalePremul(s, alpha255);
+                    uint d = dRow[sx];
+                    dRow[sx] = d == 0 ? s : BlendOver(s, d);
+                }
             }
         }
     }
 
-    // 绘制烟花拖尾亮线
-    void DrawTrail(float x0, float y0, float x1, float y1, Color c, int alpha)
+    void DrawTrail(float x0, float y0, float x1, float y1, uint rgb, int alpha)
     {
         int steps = Native.Clamp((int)Math.Max(Math.Abs(x1 - x0), Math.Abs(y1 - y0)), 2, 24);
         int minX = (int)Math.Min(x0, x1) - 1, minY = (int)Math.Min(y0, y1) - 1;
         RecordClear(minX, minY, (int)Math.Max(x0, x1) + 2 - minX, (int)Math.Max(y0, y1) + 2 - minY);
 
         uint* dst = (uint*)dibBits;
+        uint cr = (rgb >> 16) & 255u, cg = (rgb >> 8) & 255u, cb = rgb & 255u;
         for (int k = 0; k <= steps; k++)
         {
             float u = k / (float)steps;
             int px = (int)(x0 + (x1 - x0) * u), py = (int)(y0 + (y1 - y0) * u);
-            if (px < 0 || px >= W || py < 0 || py >= H) continue;
+            if ((uint)px >= (uint)W || (uint)py >= (uint)H) continue;
             uint a = (uint)(alpha * u);
             if (a < 8) continue;
-            uint pm = (a << 24) | (((uint)c.R * a / 255) << 16) | (((uint)c.G * a / 255) << 8) | ((uint)c.B * a / 255);
+            uint pm = (a << 24) | ((cr * a / 255u) << 16) | ((cg * a / 255u) << 8) | (cb * a / 255u);
             dst[py * W + px] = BlendOver(pm, dst[py * W + px]);
         }
     }
 
-    // 仅擦除上一帧的粒子脏矩形与底部装饰条带，并无损恢复背景冰霜
+    // 极速冰霜脏框回填：完全位于单条霜带内时跳过冗余清零，小框走零 P/Invoke 内联拷贝
+    void RestoreFrostBoxFast(ClearBox b)
+    {
+        uint* dst = (uint*)dibBits;
+        int bx1 = b.X + b.W, by1 = b.Y + b.H;
+        bool insideOne = by1 <= fTopH || b.Y >= fBotY0 || (b.Y >= fTopH && by1 <= fBotY0 && (bx1 <= fSideW || b.X >= W - fSideW));
+        if (!insideOne)
+        {
+            if (b.W <= 32)
+            {
+                for (int y = b.Y; y < by1; y++) { uint* p = dst + y * W + b.X; for (int x = 0; x < b.W; x++) p[x] = 0u; }
+            }
+            else
+            {
+                UIntPtr rb = (UIntPtr)(b.W * 4);
+                for (int y = b.Y; y < by1; y++) Native.ZeroMemory((IntPtr)(dst + y * W + b.X), rb);
+            }
+        }
+        for (int bi = 0; bi < 4; bi++)
+        {
+            var fb = frostBands[bi];
+            int ix0 = Math.Max(b.X, fb.X), ix1 = Math.Min(bx1, fb.X + fb.W);
+            int iy0 = Math.Max(b.Y, fb.Y), iy1 = Math.Min(by1, fb.Y + fb.H);
+            int cw = ix1 - ix0;
+            if (cw <= 0 || iy1 <= iy0) continue;
+            fixed (uint* pPix = fb.Pix)
+            {
+                if (cw <= 32)
+                {
+                    for (int y = iy0; y < iy1; y++)
+                    {
+                        uint* d = dst + y * W + ix0, s = pPix + (y - fb.Y) * fb.W + (ix0 - fb.X);
+                        for (int x = 0; x < cw; x++) d[x] = s[x];
+                    }
+                }
+                else
+                {
+                    UIntPtr cb = (UIntPtr)(cw * 4);
+                    for (int y = iy0; y < iy1; y++) Native.CopyMemory((IntPtr)(dst + y * W + ix0), (IntPtr)(pPix + (y - fb.Y) * fb.W + (ix0 - fb.X)), cb);
+                }
+            }
+        }
+    }
+
     void ErasePreviousFrame()
     {
         bool frostOn = app.ShowFrost && frostLevel > 0;
-        if (fullClearNeeded)
-        {
-            Native.ZeroMemory(dibBits, dibByteCount);
-            fullClearNeeded = false; frostBandDirty = true;
-        }
+        bool frostFull = frostOn && frostLevel >= 255 && thawedCells == 0;
+        if (fullClearNeeded) { Native.ZeroMemory(dibBits, dibByteCount); fullClearNeeded = false; frostBandDirty = true; }
         else
         {
             uint* dst = (uint*)dibBits;
@@ -1462,50 +2279,49 @@ unsafe class ScreenOverlay : Form
                 var b = clearBoxes[i];
                 if (frostOn && BoxTouchesFrost(b.X, b.Y, b.W, b.H))
                 {
-                    for (int y = b.Y, ey = b.Y + b.H; y < ey; y++)
-                        for (int x = b.X, ex = b.X + b.W, row = y * W; x < ex; x++) dst[row + x] = GetFrostPixel(x, y);
+                    if (frostFull) RestoreFrostBoxFast(b);
+                    else for (int y = b.Y, ey = b.Y + b.H; y < ey; y++) for (int x = b.X, ex = b.X + b.W, row = y * W; x < ex; x++) dst[row + x] = GetFrostPixel(x, y);
+                }
+                else if (b.W <= 32)
+                {
+                    // 小粒子框直接走内联寄存器清零，避免每帧上千次 P/Invoke 切换开销
+                    for (int y = b.Y, ey = b.Y + b.H; y < ey; y++) { uint* p = dst + y * W + b.X; for (int x = 0; x < b.W; x++) p[x] = 0u; }
                 }
                 else
                 {
-                    UIntPtr rowBytes = (UIntPtr)(b.W * 4);
-                    for (int y = b.Y, ey = b.Y + b.H; y < ey; y++) Native.ZeroMemory((IntPtr)(dst + y * W + b.X), rowBytes);
+                    UIntPtr rb = (UIntPtr)(b.W * 4);
+                    for (int y = b.Y, ey = b.Y + b.H; y < ey; y++) Native.ZeroMemory((IntPtr)(dst + y * W + b.X), rb);
                 }
             }
             if (prevBotY1 > prevBotY0)
             {
                 if (frostOn && prevBotY1 > fBotY0)
                 {
-                    if (prevBotY0 < fBotY0)
-                        Native.ZeroMemory((IntPtr)(dst + prevBotY0 * W), (UIntPtr)((fBotY0 - prevBotY0) * W * 4));
+                    if (prevBotY0 < fBotY0) Native.ZeroMemory((IntPtr)(dst + prevBotY0 * W), (UIntPtr)((fBotY0 - prevBotY0) * W * 4));
                     CopyFrostRows(frostBands[3], Math.Max(fBotY0, prevBotY0), Math.Min(H, prevBotY1));
                 }
                 else Native.ZeroMemory((IntPtr)(dst + prevBotY0 * W), (UIntPtr)((prevBotY1 - prevBotY0) * W * 4));
             }
         }
         clearCount = prevBotY0 = prevBotY1 = 0;
-
         if (frostBandDirty)
         {
             frostBandDirty = false;
-            if (frostOn)
-                for (int bi = 0; bi < frostBands.Length; bi++)
-                    CopyFrostRows(frostBands[bi], frostBands[bi].Y, frostBands[bi].Y + frostBands[bi].H);
+            if (frostOn) for (int bi = 0; bi < 4; bi++) CopyFrostRows(frostBands[bi], frostBands[bi].Y, frostBands[bi].Y + frostBands[bi].H);
         }
     }
 
-    // 合成当前帧全部图层（烟花 -> 雪花 -> 积雪 -> 圣诞花环）并推送至 Win32 分层窗口
     void Render(int tbTop, bool curInside, float lx, float ly)
     {
         ErasePreviousFrame();
-
         int twBit = ((int)simTime) & 1;
-        for (int i = 0; i < rockets.Count; i++)
+        for (int i = 0; i < rocketCount; i++)
         {
             var r = rockets[i];
             DrawTrail(r.X - r.Vx * 2.5f, r.Y - r.Vy * 2.5f, r.X, r.Y, FwPalette[0], 175);
             Blit(sparkSprites[5], (int)r.X - sparkSprites[5].Half, (int)r.Y - sparkSprites[5].Half, 255, true);
         }
-        for (int i = 0; i < sparks.Count; i++)
+        for (int i = 0; i < sparkCount; i++)
         {
             var s = sparks[i];
             float ratio = s.Life / s.MaxLife;
@@ -1517,8 +2333,8 @@ unsafe class ScreenOverlay : Form
         }
         for (int i = 0; i < flakes.Length; i++)
         {
-            var f = flakes[i]; var sp = flakeSprites[f.SpriteIdx];
-            Blit(sp, (int)f.X - sp.Half, (int)f.Y - sp.Half, 255, true);
+            var sp = flakeSprites[flakes[i].SpriteIdx];
+            Blit(sp, (int)flakes[i].X - sp.Half, (int)flakes[i].Y - sp.Half, 255, true);
         }
 
         int botY0 = H, botY1 = 0;
@@ -1528,8 +2344,8 @@ unsafe class ScreenOverlay : Form
             if (hasSnow)
             {
                 int sy = tbTop - (snowStripH - (int)(3f * dpi));
-                BlitFullWidthStrip(snowPix, snowStripH, sy, -1, -1);
-                botY0 = Math.Min(botY0, sy); botY1 = Math.Max(botY1, sy + snowStripH);
+                BlitSnowStrip(sy);
+                botY0 = Math.Min(botY0, sy + snowMinY); botY1 = Math.Max(botY1, sy + snowStripH);
             }
         }
         if (app.ShowDecor)
@@ -1540,39 +2356,58 @@ unsafe class ScreenOverlay : Form
         }
         if (botY1 > botY0) { prevBotY0 = Math.Max(0, botY0); prevBotY1 = Math.Min(H, botY1); }
 
+        RenderPlayFeatures();
         PushLayeredBitmap();
     }
 
-    // 通用全宽条带混合（供积雪条带与花环条带复用，支持鼠标靠近局部半透明避让）
-    void BlitFullWidthStrip(uint[] srcPix, int stripH, int dstY, int fadeL, int fadeR)
+    void BlitSnowStrip(int dstY)
     {
-        int y0 = dstY < 0 ? -dstY : 0, y1 = Math.Min(stripH, H - dstY);
+        int y0 = Math.Max(snowMinY, dstY < 0 ? -dstY : 0), y1 = Math.Min(snowStripH, H - dstY);
         if (y1 <= y0) return;
         uint* dstBase = (uint*)dibBits;
-        fixed (uint* srcBase = srcPix)
+        fixed (uint* srcBase = snowPix)
         {
             for (int sy = y0; sy < y1; sy++)
             {
                 uint* sRow = srcBase + sy * W, dRow = dstBase + (dstY + sy) * W;
-                for (int x = 0; x < W; x++)
-                {
-                    uint s = sRow[x];
-                    if (s == 0) continue;
-                    if (x >= fadeL && x < fadeR) s = ScalePremul(s, 72);
-                    dRow[x] = BlendOver(s, dRow[x]);
-                }
+                for (int x = 0; x < W; x++) { uint s = sRow[x]; if (s != 0) { uint d = dRow[x]; dRow[x] = d == 0 ? s : BlendOver(s, d); } }
             }
         }
     }
 
-    // 绘制任务栏圣诞装饰及闪烁彩灯/金星（鼠标靠近时自动淡化以防遮挡图标）
     void DrawChristmasDecor(int tbTop, int stripY, bool curInside, float lx, float ly)
     {
         float span = 128f * dpi, peakY = tbTop - 7f * dpi, dipY = tbTop - 1.5f * dpi, t = simTime * 0.09f;
         bool nearBar = curInside && Math.Abs(ly - tbTop) < 95f * dpi;
-        BlitFullWidthStrip(decorStatic.Pix, decorH, stripY,
-            nearBar ? Math.Max(0, (int)(lx - 95f * dpi)) : -1,
-            nearBar ? Math.Min(W, (int)(lx + 95f * dpi)) : -1);
+        int baseOff = stripY * W, maxPix = W * H;
+
+        uint* dst = (uint*)dibBits;
+        fixed (int* pOff = decorOff)
+        fixed (uint* pVal = decorVal)
+        {
+            if (!nearBar)
+            {
+                // 常规无分支极速路径（95% 帧无需判断鼠标避让与取模）
+                for (int i = 0, n = decorOff.Length; i < n; i++)
+                {
+                    int dIdx = baseOff + pOff[i];
+                    if ((uint)dIdx < (uint)maxPix) { uint s = pVal[i], d = dst[dIdx]; dst[dIdx] = d == 0 ? s : BlendOver(s, d); }
+                }
+            }
+            else
+            {
+                int fadeL = Math.Max(0, (int)(lx - 95f * dpi)), fadeR = Math.Min(W, (int)(lx + 95f * dpi));
+                for (int i = 0, n = decorOff.Length; i < n; i++)
+                {
+                    int off = pOff[i], dIdx = baseOff + off;
+                    if ((uint)dIdx >= (uint)maxPix) continue;
+                    uint s = pVal[i];
+                    int x = off % W;
+                    if (x >= fadeL && x < fadeR) s = ScalePremul(s, 72);
+                    uint d = dst[dIdx]; dst[dIdx] = d == 0 ? s : BlendOver(s, d);
+                }
+            }
+        }
 
         int idx = 0;
         float sag = dipY - peakY + 1.5f * dpi;
@@ -1581,24 +2416,21 @@ unsafe class ScreenOverlay : Form
             float x1 = Math.Min(W, x0 + span), mid = (x0 + x1) * 0.5f;
             bool segNear = nearBar && Math.Abs(lx - mid) < 95f * dpi;
             uint bAlpha = segNear ? 120u : 255u;
-
             for (int b = 1; b <= 4; b++)
             {
-                float glow = 0.5f + 0.5f * (float)Math.Sin(t + idx * 1.7f + b * 1.3f);
-                int lv = segNear ? 2 : (glow < 0.35f ? 0 : (glow < 0.75f ? 1 : 2));
-                var bsp = bulbSprites[(idx * 4 + b) & 3, lv];
+                float glow = 0.5f + 0.5f * Native.FastSin(t + idx * 1.7f + b * 1.3f);
+                var bsp = bulbSprites[(idx * 4 + b) & 3, segNear ? 2 : (glow < 0.35f ? 0 : (glow < 0.75f ? 1 : 2))];
                 Blit(bsp, (int)(x0 + (x1 - x0) * b * 0.2f) - bsp.Half, (int)(peakY + BulbSin[b - 1] * sag + 1f * dpi) - bsp.Half, bAlpha, false);
             }
             if ((idx & 3) == 1 && x0 > 20 * dpi && x0 < W - 20 * dpi)
             {
-                float tw = 0.5f + 0.5f * (float)Math.Sin((t + idx) * 1.4f);
+                float tw = 0.5f + 0.5f * Native.FastSin((t + idx) * 1.4f);
                 var ssp = starSprites[tw < 0.35f ? 0 : (tw < 0.72f ? 1 : 2)];
                 Blit(ssp, (int)x0 - ssp.Half, (int)(peakY - 4.5f * dpi) - ssp.Half, bAlpha, false);
             }
         }
     }
 
-    // 提交内存位图至 Win32 分层窗口
     void PushLayeredBitmap()
     {
         var size = new Size(W, H); var src = Point.Empty; var dst = new Point(Left, Top);
@@ -1606,7 +2438,6 @@ unsafe class ScreenOverlay : Form
         Native.UpdateLayeredWindow(Handle, IntPtr.Zero, ref dst, ref size, memDc, ref src, 0, ref blend, 2);
     }
 
-    // 释放 GDI 内存设备上下文与 DIB 位图句柄
     protected override void Dispose(bool disposing)
     {
         if (memDc != IntPtr.Zero)
@@ -1620,22 +2451,52 @@ unsafe class ScreenOverlay : Form
 }
 
 // ============================================================================
-// 轻柔八音盒 / 钢片琴背景音乐引擎：22050Hz 立体声实时合成 + 冬日混响 + 单曲循环
+// 轻柔八音盒背景音乐引擎：单块压缩曲谱 + 零锁交互音效 + 22050Hz 立体声混响
 // ============================================================================
 unsafe class MusicBox : IDisposable
 {
     public static readonly string[] SongNames = { "《平安夜》", "《铃儿响叮当》", "《祝你圣诞快乐》", "《圣诞树》" };
-    const int SampleRate = 22050, BufFrames = 4096, BufCount = 3, LutSize = 4096, LutMask = 4095;
+    const int SampleRate = 22050, BufFrames = 4096, BufCount = 3, LutSize = Native.LutSize, LutMask = Native.LutMask;
     const uint CALLBACK_EVENT = 0x00050000u, WHDR_DONE = 0x00000001u;
 
     struct Voice { public byte IsMelody; public float Phase, PhaseInc, Env, Att, AttInc, DecayMul, H2Env, H2Mul, H3Env, H3Mul, AmpL, AmpR; }
     struct NoteEv { public int Step; public byte Midi, Vel, Melody; }
     struct Song { public float EighthSec; public int EndStep; public NoteEv[] Events; }
 
-    static readonly float[] SinLut = BuildSinLut();
+    // 4 首经典圣诞曲目合并为单一静态字节块（消除 13 个编译器静态数组元数据结构体）
+    static readonly byte[] Blob = {
+        // [0..7] snA(8)   [8..25] snB(18)   [26..37] snC(12)   [38..65] snD(28)
+        0,67, 3,69, 4,67, 6,64,
+        0,69, 4,69, 6,72, 9,71, 10,69, 12,67, 15,69, 16,67, 18,64,
+        0,74, 4,74, 6,71, 12,72, 16,72, 18,67,
+        0,74, 4,74, 6,77, 9,74, 10,71, 12,72, 18,76, 24,72, 26,67, 28,64, 30,67, 33,65, 34,62, 36,60,
+        // [66..88] snBars(23)   [89..109] snPal(21)
+        0,0,0,0, 1,2,0,0, 3,3,0,0, 3,3,0,0, 1,1,0,4, 5,1,6,
+        55,60,64, 55,59,62, 55,59,65, 53,57,60, 55,60,67, 52,55,60, 48,55,64,
+        // [110..149] jbMain(40)   [150..161] jbB(12)   [162..171] jbC(10)
+        0,71, 2,71, 4,71, 8,71, 10,71, 12,71, 16,71, 18,74, 20,67, 23,69, 24,71, 32,72, 34,72, 36,72, 39,72, 40,72, 42,71, 44,71, 46,71, 47,71,
+        0,71, 2,69, 4,69, 6,71, 8,69, 12,74,
+        0,74, 2,74, 4,72, 6,69, 8,67,
+        // [172..187] jbBars(16)   [188..211] jbPal(24)
+        0,0,0,0, 1,0,2,3, 0,0,0,0, 1,0,4,5,
+        55,62,59,62, 60,67,64,67, 57,64,61,64, 54,62,57,62, 54,62,57,60, 55,59,62,67,
+        // [212..315] wmA(104)
+        0,62, 2,67, 4,67, 5,69, 6,67, 7,66, 8,64, 10,64, 12,64, 14,69, 16,69, 17,71, 18,69, 19,67, 20,66, 22,62, 24,62,
+        26,71, 28,71, 29,72, 30,71, 31,69, 32,67, 34,64, 36,62, 37,62, 38,64, 40,69, 42,66, 44,67, 48,62,
+        50,67, 52,67, 54,67, 56,66, 60,66, 62,67, 64,66, 66,64, 68,62, 72,69, 74,71, 76,69, 78,67, 80,74, 82,62, 84,62, 85,62, 86,64, 88,69, 90,66, 92,67,
+        // [316..331] wmBars(16)   [332..352] wmPal(21)
+        0,1,2,3, 4,5,6,0, 0,3,5,3, 0,0,6,0,
+        55,59,62, 52,55,60, 57,61,64, 54,57,62, 54,59,63, 52,55,59, 55,60,62,
+        // [353..378] otA(26)   [379..384] otLead(6)   [385..416] otB(32)
+        0,65, 3,65, 4,65, 6,67, 8,69, 11,69, 12,69, 16,67, 17,69, 18,70, 20,64, 22,67, 24,65,
+        0,60, 30,60, 60,72,
+        0,72, 1,69, 2,74, 4,72, 6,72, 7,70, 8,70, 10,70, 12,70, 13,67, 14,72, 16,70, 18,70, 19,69, 20,69, 22,60,
+        // [417..435] otBars(19)   [436..450] otPal(15)
+        0,1,0,2,0, 0,1,0,2,0, 0,3,4,0, 0,1,0,2,0,
+        53,57,60, 55,57,60, 55,58,60, 53,58,62, 52,55,60
+    };
     static readonly Song[] Songs = BuildSongs();
 
-    // 紧凑复音池与左右声道互耦低通混响延迟线
     readonly Voice[] voices = new Voice[16];
     readonly float[] revL = new float[1753], revR = new float[2381];
     readonly AutoResetEvent bufEvent = new AutoResetEvent(false), wakeEvent = new AutoResetEvent(false);
@@ -1646,105 +2507,72 @@ unsafe class MusicBox : IDisposable
     IntPtr hWaveOut;
     volatile bool enabled = true, suppressed, singleLoop, disposed;
     volatile float volume = 0.22f;
-    int pendingSong = -1, songIdx, evIdx, activeVoices, revPosL, revPosR;
+    volatile int pendingChime;
+    int pendingSong = -1, chimeStep, chimeDelay, songIdx, evIdx, activeVoices, revPosL, revPosR;
     long songSample;
     float curGain, revLpL, revLpR;
 
     public int CurrentSongIndex { get { return songIdx; } }
     public bool SingleLoop { get { return singleLoop; } set { singleLoop = value; } }
+    public void PlayChime(int kind) { pendingChime = kind; }
 
-    // 预计算 4096 点正弦查找表，避免音频热循环中调用 Math.Sin
-    static float[] BuildSinLut()
+    static void AddPhrase(List<NoteEv> list, int stepOff, int blobOff, int len, int beatMod)
     {
-        var t = new float[LutSize];
-        double k = Math.PI * 2.0 / LutSize;
-        for (int i = 0; i < LutSize; i++) t[i] = (float)Math.Sin(i * k);
-        return t;
-    }
-
-    // 将压缩的 2 字节旋律乐句展开为带自然节拍强弱的音符事件
-    static void AddPhrase(List<NoteEv> list, int offset, byte[] pairs, int beatMod)
-    {
-        for (int i = 0; i < pairs.Length; i += 2)
+        for (int i = 0; i < len; i += 2)
         {
-            int step = offset + pairs[i];
-            byte midi = pairs[i + 1];
+            int step = stepOff + Blob[blobOff + i];
+            byte midi = Blob[blobOff + i + 1];
             int vel = (step % beatMod == 0 ? 82 : ((step & 1) == 0 ? 77 : 71)) + (midi >= 74 ? 4 : 0);
             list.Add(new NoteEv { Step = step, Midi = midi, Vel = (byte)Native.Clamp(vel, 68, 86), Melody = 1 });
         }
     }
 
-    // 根据小节和弦索引表与扁平一维和弦池展开柔和琶音伴奏（1D 数组可被编译为紧凑静态二进制块）
-    static void AddChords(List<NoteEv> list, int startStep, byte[] barChords, byte[] palette, int notesPerBar)
+    static void AddChords(List<NoteEv> list, int startStep, int barOff, int barLen, int palOff, int notesPerBar)
     {
-        int barLen = notesPerBar * 2;
-        byte[] vels = notesPerBar == 3 ? new byte[] { 34, 23, 25 } : new byte[] { 33, 22, 26, 22 };
-        for (int b = 0; b < barChords.Length; b++)
+        int barSteps = notesPerBar * 2;
+        for (int b = 0; b < barLen; b++)
         {
-            int pBase = barChords[b] * notesPerBar;
+            int pBase = palOff + Blob[barOff + b] * notesPerBar;
             for (int n = 0; n < notesPerBar; n++)
-                list.Add(new NoteEv { Step = startStep + b * barLen + n * 2, Midi = palette[pBase + n], Vel = vels[n] });
+            {
+                byte vel = (byte)(n == 0 ? (notesPerBar == 3 ? 34 : 33) : (n == 2 ? (notesPerBar == 3 ? 25 : 26) : (notesPerBar == 3 ? 23 : 22)));
+                list.Add(new NoteEv { Step = startStep + b * barSteps + n * 2, Midi = Blob[pBase + n], Vel = vel });
+            }
         }
     }
 
+    static int CmpEv(NoteEv a, NoteEv b) { return a.Step.CompareTo(b.Step); }
+
     static Song PackSong(float eighthSec, int endStep, List<NoteEv> list)
     {
-        list.Sort(delegate(NoteEv a, NoteEv b) { return a.Step.CompareTo(b.Step); });
+        list.Sort(CmpEv);
         return new Song { EighthSec = eighthSec, EndStep = endStep, Events = list.ToArray() };
     }
 
-    // 乐句与和弦复用编码 4 首经典圣诞公共领域曲目（大幅缩减数据量且保持完整和声）
     static Song[] BuildSongs()
     {
-        // 1. 《平安夜》Silent Night（C 大调 3/4 拍摇篮曲）
         var s1 = new List<NoteEv>(150);
-        byte[] snA = { 0,67, 3,69, 4,67, 6,64 };
-        byte[] snB = { 0,69, 4,69, 6,72, 9,71, 10,69, 12,67, 15,69, 16,67, 18,64 };
-        AddPhrase(s1, 0, snA, 6); AddPhrase(s1, 12, snA, 6);
-        AddPhrase(s1, 24, new byte[] { 0,74, 4,74, 6,71, 12,72, 16,72, 18,67 }, 6);
-        AddPhrase(s1, 48, snB, 6); AddPhrase(s1, 72, snB, 6);
-        AddPhrase(s1, 96, new byte[] { 0,74, 4,74, 6,77, 9,74, 10,71, 12,72, 18,76, 24,72, 26,67, 28,64, 30,67, 33,65, 34,62, 36,60 }, 6);
-        s1.Add(new NoteEv { Step = 132, Midi = 72, Vel = 32, Melody = 1 }); // 尾音八度微光泛音
-        AddChords(s1, 0, new byte[] { 0,0,0,0, 1,2,0,0, 3,3,0,0, 3,3,0,0, 1,1,0,4, 5,1,6 },
-            new byte[] { 55,60,64, 55,59,62, 55,59,65, 53,57,60, 55,60,67, 52,55,60, 48,55,64 }, 3);
+        AddPhrase(s1, 0, 0, 8, 6); AddPhrase(s1, 12, 0, 8, 6); AddPhrase(s1, 24, 26, 12, 6);
+        AddPhrase(s1, 48, 8, 18, 6); AddPhrase(s1, 72, 8, 18, 6); AddPhrase(s1, 96, 38, 28, 6);
+        s1.Add(new NoteEv { Step = 132, Midi = 72, Vel = 32, Melody = 1 });
+        AddChords(s1, 0, 66, 23, 89, 3);
 
-        // 2. 《铃儿响叮当》Jingle Bells（G 大调 4/4 拍轻快八音盒）
         var s2 = new List<NoteEv>(150);
-        byte[] jbMain = { 0,71, 2,71, 4,71, 8,71, 10,71, 12,71, 16,71, 18,74, 20,67, 23,69, 24,71, 32,72, 34,72, 36,72, 39,72, 40,72, 42,71, 44,71, 46,71, 47,71 };
-        AddPhrase(s2, 0, jbMain, 8);
-        AddPhrase(s2, 48, new byte[] { 0,71, 2,69, 4,69, 6,71, 8,69, 12,74 }, 8);
-        AddPhrase(s2, 64, jbMain, 8);
-        AddPhrase(s2, 112, new byte[] { 0,74, 2,74, 4,72, 6,69, 8,67 }, 8);
-        AddChords(s2, 0, new byte[] { 0,0,0,0, 1,0,2,3, 0,0,0,0, 1,0,4,5 },
-            new byte[] { 55,62,59,62, 60,67,64,67, 57,64,61,64, 54,62,57,62, 54,62,57,60, 55,59,62,67 }, 4);
+        AddPhrase(s2, 0, 110, 40, 8); AddPhrase(s2, 48, 150, 12, 8); AddPhrase(s2, 64, 110, 40, 8); AddPhrase(s2, 112, 162, 10, 8);
+        AddChords(s2, 0, 172, 16, 188, 4);
 
-        // 3. 《祝你圣诞快乐》We Wish You a Merry Christmas（G 大调 3/4 拍圆舞曲）
         var s3 = new List<NoteEv>(130);
-        AddPhrase(s3, 0, new byte[] {
-            0,62, 2,67, 4,67, 5,69, 6,67, 7,66, 8,64, 10,64, 12,64, 14,69, 16,69, 17,71, 18,69, 19,67, 20,66, 22,62, 24,62,
-            26,71, 28,71, 29,72, 30,71, 31,69, 32,67, 34,64, 36,62, 37,62, 38,64, 40,69, 42,66, 44,67, 48,62,
-            50,67, 52,67, 54,67, 56,66, 60,66, 62,67, 64,66, 66,64, 68,62, 72,69, 74,71, 76,69, 78,67, 80,74, 82,62, 84,62, 85,62, 86,64, 88,69, 90,66, 92,67
-        }, 6);
-        AddChords(s3, 2, new byte[] { 0,1,2,3, 4,5,6,0, 0,3,5,3, 0,0,6,0 },
-            new byte[] { 55,59,62, 52,55,60, 57,61,64, 54,57,62, 54,59,63, 52,55,59, 55,60,62 }, 3);
+        AddPhrase(s3, 0, 212, 104, 6);
+        AddChords(s3, 2, 316, 16, 332, 3);
 
-        // 4. 《圣诞树》O Tannenbaum（F 大调 3/4 拍宁静颂歌）
         var s4 = new List<NoteEv>(140);
-        byte[] otA = { 0,65, 3,65, 4,65, 6,67, 8,69, 11,69, 12,69, 16,67, 17,69, 18,70, 20,64, 22,67, 24,65 };
-        AddPhrase(s4, 0, new byte[] { 0,60, 30,60, 60,72 }, 6);
-        AddPhrase(s4, 2, otA, 6); AddPhrase(s4, 32, otA, 6);
-        AddPhrase(s4, 62, new byte[] { 0,72, 1,69, 2,74, 4,72, 6,72, 7,70, 8,70, 10,70, 12,70, 13,67, 14,72, 16,70, 18,70, 19,69, 20,69, 22,60 }, 6);
-        AddPhrase(s4, 86, otA, 6);
-        AddChords(s4, 2, new byte[] { 0,1,0,2,0, 0,1,0,2,0, 0,3,4,0, 0,1,0,2,0 },
-            new byte[] { 53,57,60, 55,57,60, 55,58,60, 53,58,62, 52,55,60 }, 3);
+        AddPhrase(s4, 0, 379, 6, 6); AddPhrase(s4, 2, 353, 26, 6); AddPhrase(s4, 32, 353, 26, 6);
+        AddPhrase(s4, 62, 385, 32, 6); AddPhrase(s4, 86, 353, 26, 6);
+        AddChords(s4, 2, 417, 19, 436, 3);
 
-        return new[] {
-            PackSong(0.345f, 154, s1), PackSong(0.285f, 140, s2),
-            PackSong(0.285f, 110, s3), PackSong(0.335f, 128, s4)
-        };
+        return new[] { PackSong(0.345f, 154, s1), PackSong(0.285f, 140, s2), PackSong(0.285f, 110, s3), PackSong(0.335f, 128, s4) };
     }
 
-    // 启动低优先级后台音频合成线程
     public void Start()
     {
         if (worker != null) return;
@@ -1758,15 +2586,10 @@ unsafe class MusicBox : IDisposable
     public void SelectSong(int idx) { Interlocked.Exchange(ref pendingSong, ((idx % Songs.Length) + Songs.Length) % Songs.Length); wakeEvent.Set(); }
     public void NextSong() { SelectSong(songIdx + 1); }
 
-    // 打开默认音频设备并准备三块非托管循环缓冲
     bool OpenWaveOut()
     {
         var fmt = new Native.WAVEFORMATEX { wFormatTag = 1, nChannels = 2, nSamplesPerSec = SampleRate, wBitsPerSample = 16, nBlockAlign = 4, nAvgBytesPerSec = SampleRate * 4 };
-        if (Native.waveOutOpen(out hWaveOut, -1, ref fmt, bufEvent.SafeWaitHandle.DangerousGetHandle(), IntPtr.Zero, CALLBACK_EVENT) != 0)
-        {
-            hWaveOut = IntPtr.Zero;
-            return false;
-        }
+        if (Native.waveOutOpen(out hWaveOut, -1, ref fmt, bufEvent.SafeWaitHandle.DangerousGetHandle(), IntPtr.Zero, CALLBACK_EVENT) != 0) { hWaveOut = IntPtr.Zero; return false; }
         int pcmBytes = BufFrames * 4;
         for (int i = 0; i < BufCount; i++)
         {
@@ -1778,7 +2601,6 @@ unsafe class MusicBox : IDisposable
         return true;
     }
 
-    // 停止输出并释放音频设备句柄
     void CloseWaveOut()
     {
         if (hWaveOut == IntPtr.Zero) return;
@@ -1788,7 +2610,6 @@ unsafe class MusicBox : IDisposable
         hWaveOut = IntPtr.Zero;
     }
 
-    // 事件驱动音频流主循环：静音或全屏时自动淡出并深度休眠（0% CPU）
     void AudioLoop()
     {
         WaitHandle[] waits = { bufEvent, wakeEvent };
@@ -1798,7 +2619,6 @@ unsafe class MusicBox : IDisposable
             {
                 if (!enabled || suppressed) { wakeEvent.WaitOne(500); continue; }
                 if (!OpenWaveOut()) { wakeEvent.WaitOne(4000); continue; }
-
                 bool ok = true, draining = false;
                 for (int i = 0; i < BufCount; i++)
                 {
@@ -1822,7 +2642,6 @@ unsafe class MusicBox : IDisposable
                     }
                     if (draining && doneCount == BufCount) break;
                 }
-
                 CloseWaveOut();
                 activeVoices = 0;
                 Array.Clear(revL, 0, revL.Length); Array.Clear(revR, 0, revR.Length);
@@ -1841,33 +2660,25 @@ unsafe class MusicBox : IDisposable
         }
     }
 
-    // 触发单个八音盒/柔和伴奏复音并按音高分布立体声声像
     void TriggerNote(NoteEv ev)
     {
         int slot;
         if (activeVoices < voices.Length) slot = activeVoices++;
-        else
-        {
-            slot = 0;
-            for (int i = 1; i < activeVoices; i++) if (voices[i].Env < voices[slot].Env) slot = i;
-        }
+        else { slot = 0; for (int i = 1; i < activeVoices; i++) if (voices[i].Env < voices[slot].Env) slot = i; }
         double freq = 440.0 * Math.Pow(2.0, (ev.Midi - 69) / 12.0);
         bool mel = ev.Melody != 0;
         float vel = (ev.Vel / 100f) * (mel ? 0.72f : 0.40f);
         float pan = Native.Clamp(0.5f + (ev.Midi - 66) * 0.022f, 0.26f, 0.74f);
-
         voices[slot] = new Voice
         {
             IsMelody = ev.Melody, PhaseInc = (float)(freq * LutSize / SampleRate),
-            Env = 1f, AttInc = mel ? (1f / 154f) : (1f / 352f),
-            DecayMul = mel ? 0.999959f : 0.999968f,
-            H2Env = mel ? 0.24f : 0.14f, H2Mul = 0.999890f,
-            H3Env = mel ? 0.085f : 0f, H3Mul = 0.999650f,
+            Env = 1f, AttInc = mel ? (1f / 154f) : (1f / 352f), DecayMul = mel ? 0.999959f : 0.999968f,
+            H2Env = mel ? 0.24f : 0.14f, H2Mul = 0.999890f, H3Env = mel ? 0.085f : 0f, H3Mul = 0.999650f,
             AmpL = vel * (float)Math.Sqrt(1f - pan), AmpR = vel * (float)Math.Sqrt(pan)
         };
     }
 
-    // 实时合成立体声 PCM 缓冲（支持单曲循环、无爆音切歌、低通冬日混响与软限幅）
+    // 实时合成立体声 PCM（移除内循环原子锁，预计算下一音符采样点）
     public void RenderBuffer(IntPtr dstPtr, int frames)
     {
         short* dst = (short*)dstPtr;
@@ -1881,79 +2692,79 @@ unsafe class MusicBox : IDisposable
         Song song = Songs[songIdx];
         double stepSamples = song.EighthSec * SampleRate;
         long endSamples = (long)(song.EndStep * stepSamples);
+        long nextEvSample = evIdx < song.Events.Length ? (long)(song.Events[evIdx].Step * stepSamples) : long.MaxValue;
         float targetGain = (enabled && !suppressed) ? volume : 0f;
         float fadeInStep = 1f / (SampleRate * 1.15f), fadeOutStep = 1f / (SampleRate * 0.35f);
         int revLenL = revL.Length, revLenR = revR.Length;
 
-        fixed (float* lut = SinLut, rL = revL, rR = revR)
+        fixed (float* lut = Native.SinLut, rL = revL, rR = revR)
         fixed (Voice* vp = voices)
         {
             for (int f = 0; f < frames; f++)
             {
-                while (evIdx < song.Events.Length && songSample >= (long)(song.Events[evIdx].Step * stepSamples))
-                    TriggerNote(song.Events[evIdx++]);
+                if ((f & 255) == 0 && pendingChime != 0)
+                {
+                    int ch = pendingChime; pendingChime = 0;
+                    chimeStep = ch * 10; chimeDelay = 0;
+                }
+                if (chimeStep > 0 && --chimeDelay <= 0)
+                {
+                    byte midi = chimeStep == 10 ? (byte)84 : chimeStep == 11 ? (byte)88 : chimeStep == 12 ? (byte)91 : chimeStep == 20 ? (byte)79 : chimeStep == 21 ? (byte)84 : (byte)76;
+                    TriggerNote(new NoteEv { Midi = midi, Vel = 90, Melody = 1 });
+                    chimeStep = (chimeStep == 10 || chimeStep == 11 || chimeStep == 20) ? chimeStep + 1 : 0;
+                    chimeDelay = 1400;
+                }
 
-                // 曲目播放完毕：单曲循环保持当前曲目，否则自动切到下一首
+                while (songSample >= nextEvSample)
+                {
+                    TriggerNote(song.Events[evIdx++]);
+                    nextEvSample = evIdx < song.Events.Length ? (long)(song.Events[evIdx].Step * stepSamples) : long.MaxValue;
+                }
                 if (++songSample >= endSamples)
                 {
                     if (!singleLoop) songIdx = (songIdx + 1) % Songs.Length;
-                    song = Songs[songIdx];
-                    stepSamples = song.EighthSec * SampleRate;
-                    endSamples = (long)(song.EndStep * stepSamples);
-                    evIdx = 0; songSample = 0;
+                    song = Songs[songIdx]; stepSamples = song.EighthSec * SampleRate;
+                    endSamples = (long)(song.EndStep * stepSamples); evIdx = 0; songSample = 0;
+                    nextEvSample = song.Events.Length > 0 ? (long)(song.Events[0].Step * stepSamples) : long.MaxValue;
                 }
 
-                // 叠加活跃复音的基频与高次泛音
                 float dryL = 0f, dryR = 0f;
                 for (int v = 0; v < activeVoices; v++)
                 {
                     Voice* vv = vp + v;
                     float att = vv->Att;
                     if (att < 1f) { att = Math.Min(1f, att + vv->AttInc); vv->Att = att; }
-
                     float env = vv->Env;
                     uint p = (uint)vv->Phase;
                     float s = lut[p & LutMask] * 0.78f + lut[(p << 1) & LutMask] * vv->H2Env;
                     if (vv->IsMelody != 0) s += (lut[(p * 3u) & LutMask] + lut[(p << 2) & LutMask] * 0.45f) * vv->H3Env;
-
                     float mag = s * env * att;
                     dryL += mag * vv->AmpL; dryR += mag * vv->AmpR;
-
                     float nextPh = vv->Phase + vv->PhaseInc;
                     vv->Phase = nextPh >= LutSize ? nextPh - LutSize : nextPh;
-                    vv->Env = env *= vv->DecayMul;
-                    vv->H2Env *= vv->H2Mul; vv->H3Env *= vv->H3Mul;
+                    vv->Env = env *= vv->DecayMul; vv->H2Env *= vv->H2Mul; vv->H3Env *= vv->H3Mul;
                     if (env < 0.0005f) { vp[v] = vp[--activeVoices]; v--; }
                 }
 
-                // 立体声互耦低通混响
-                revLpL += 0.25f * (rL[revPosL] - revLpL);
-                revLpR += 0.25f * (rR[revPosR] - revLpR);
-                rL[revPosL] = dryL + revLpR * 0.34f;
-                rR[revPosR] = dryR + revLpL * 0.34f;
-                if (++revPosL >= revLenL) revPosL = 0;
-                if (++revPosR >= revLenR) revPosR = 0;
+                revLpL += 0.25f * (rL[revPosL] - revLpL); revLpR += 0.25f * (rR[revPosR] - revLpR);
+                rL[revPosL] = dryL + revLpR * 0.34f; rR[revPosR] = dryR + revLpL * 0.34f;
+                if (++revPosL >= revLenL) revPosL = 0; if (++revPosR >= revLenR) revPosR = 0;
 
-                // 平滑音量淡入淡出与防削波软限幅
                 if (curGain < targetGain) curGain = Math.Min(targetGain, curGain + fadeInStep);
                 else if (curGain > targetGain) curGain = Math.Max(targetGain, curGain - fadeOutStep);
 
                 float outL = (dryL + revLpL * 0.28f) * curGain, outR = (dryR + revLpR * 0.28f) * curGain;
-                outL /= (1f + Math.Abs(outL) * 0.4f);
-                outR /= (1f + Math.Abs(outR) * 0.4f);
-
+                outL /= (1f + Math.Abs(outL) * 0.4f); outR /= (1f + Math.Abs(outR) * 0.4f);
                 dst[f << 1] = (short)Native.Clamp((int)(outL * 32767f), -32768, 32767);
                 dst[(f << 1) + 1] = (short)Native.Clamp((int)(outR * 32767f), -32768, 32767);
             }
         }
     }
 
-    // 优雅结束后台音乐线程
     public void Dispose()
     {
         if (disposed) return;
-        disposed = true;
-        wakeEvent.Set();
+        disposed = true; wakeEvent.Set();
         if (worker != null && worker.IsAlive) worker.Join(800);
     }
 }
