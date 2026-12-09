@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -153,12 +154,90 @@ class SnowApp : ApplicationContext
     public float MaxSnowBase = 14f, FrostScale = 1.45f, SnowDensity = 1.0f, MusicVolume = 0.22f;
     public int TargetFps = 30;
 
+    // 八国语言紧凑本地化表（简体中文/繁體中文/English/日本語/한국어/Español/Français/Deutsch，单串压缩零 IL 膨胀）
+    static readonly string[] LangNames = { "简体中文", "繁體中文", "English", "日本語", "한국어", "Español", "Français", "Deutsch" };
+    static readonly string[] LangRaw = {
+        // 0: 简体中文 (zh-CN)
+        "桌面圣诞飘雪与冰冻特效|暂停 / 继续|显示 / 隐藏圣诞装饰|显示 / 隐藏烟花特效|显示 / 隐藏冰冻特效|放一场烟花|" +
+        "冰冻范围|小|中 [默认]|大|极寒|" +
+        "飘雪密度|小雪 (稀疏)|中雪 (适中) [默认]|大雪 (浓密)|暴雪 (漫天飞雪)|" +
+        "积雪厚度上限|无积雪 (0 px)|薄雪 (8 px)|适中 (14 px) [默认]|较厚 (24 px)|厚雪 (38 px)|深雪 (56 px)|" +
+        "帧率设置|15 FPS (极省电)|24 FPS (电影感)|30 FPS (流畅) [默认]|60 FPS (丝滑高刷)|" +
+        "背景音乐|开启背景音乐|单曲循环|选择曲目|《平安夜》|《铃儿响叮当》|《祝你圣诞快乐》|《圣诞树》|音量大小|极轻 (12%)|轻柔 (25%) [默认]|适中 (45%)|清晰 (70%)|下一首曲目|" +
+        "摸鱼玩法|开启摸鱼玩法 (老板键 Ctrl+Shift+H)|窗口顶边积雪|召唤一只小雪人|投放圣诞礼盒|召唤圣诞老人雪橇|给雪人换装|清空所有雪人|玩法：Alt+左键打雪球 / 拖窗抖落边雪 / 抚摸雪人 / 敲冰霜|" +
+        "清除积雪|融化冰霜|语言 / Language|退出",
+        // 1: 繁體中文 (zh-TW / zh-HK)
+        "桌面聖誕飄雪與冰凍特效|暫停 / 繼續|顯示 / 隱藏聖誕裝飾|顯示 / 隱藏煙火特效|顯示 / 隱藏冰凍特效|放一場煙火|" +
+        "冰凍範圍|小|中 [預設]|大|極寒|" +
+        "飄雪密度|小雪 (稀疏)|中雪 (適中) [預設]|大雪 (濃密)|暴雪 (漫天飛雪)|" +
+        "積雪厚度上限|無積雪 (0 px)|薄雪 (8 px)|適中 (14 px) [預設]|較厚 (24 px)|厚雪 (38 px)|深雪 (56 px)|" +
+        "影格率設定|15 FPS (極省電)|24 FPS (電影感)|30 FPS (流暢) [預設]|60 FPS (絲滑高刷)|" +
+        "背景音樂|開啟背景音樂|單曲循環|選擇曲目|《平安夜》|《鈴兒響叮噹》|《祝你聖誕快樂》|《聖誕樹》|音量大小|極輕 (12%)|輕柔 (25%) [預設]|適中 (45%)|清晰 (70%)|下一首曲目|" +
+        "摸魚互動|開啟摸魚互動 (老闆鍵 Ctrl+Shift+H)|視窗頂邊積雪|召喚一隻小雪人|投放聖誕禮盒|召喚聖誕老人雪橇|幫雪人換裝|清空所有雪人|玩法：Alt+左鍵丟雪球 / 拖窗落邊雪 / 撫摸雪人 / 敲冰霜|" +
+        "清除積雪|融化冰霜|語言 / Language|結束",
+        // 2: English (en)
+        "ChristmasSnow Desktop Snow & Frost|Pause / Resume|Show / Hide Christmas Decor|Show / Hide Fireworks|Show / Hide Frost Effect|Launch Firework Show|" +
+        "Frost Range|Small|Medium [Default]|Large|Extreme|" +
+        "Snow Density|Light|Medium [Default]|Heavy|Blizzard|" +
+        "Max Snow Depth|None (0 px)|Thin (8 px)|Medium (14 px) [Default]|Thick (24 px)|Deep (38 px)|Very Deep (56 px)|" +
+        "Frame Rate|15 FPS (Eco)|24 FPS (Cinematic)|30 FPS (Smooth) [Default]|60 FPS (Ultra)|" +
+        "Background Music|Enable Music|Loop Single Track|Select Track|Silent Night|Jingle Bells|We Wish You a Merry Christmas|O Tannenbaum|Volume|Whisper (12%)|Soft (25%) [Default]|Medium (45%)|Clear (70%)|Next Track|" +
+        "Desktop Toys|Enable Desktop Toys (Boss Key Ctrl+Shift+H)|Window-Top Snow|Summon Snowman|Drop Christmas Gift|Summon Santa's Sleigh|Change Snowman Outfits|Clear All Snowmen|Tip: Alt+Left Drag Snowball / Drag Window / Pet Snowman / Click Frost|" +
+        "Clear Snow|Melt Frost|Language|Exit",
+        // 3: 日本語 (ja)
+        "ChristmasSnow デスクトップ降雪＆霜エフェクト|一時停止 / 再開|クリスマス飾りの表示 / 非表示|花火エフェクトの表示 / 非表示|霜エフェクトの表示 / 非表示|花火大会を打ち上げる|" +
+        "霜の範囲|小|中 [既定]|大|極寒|" +
+        "降雪密度|小雪|並雪 [既定]|大雪|吹雪|" +
+        "積雪の上限|積雪なし (0 px)|薄雪 (8 px)|標準 (14 px) [既定]|厚め (24 px)|大雪 (38 px)|豪雪 (56 px)|" +
+        "フレームレート|15 FPS (省電力)|24 FPS (映画風)|30 FPS (標準) [既定]|60 FPS (滑らか)|" +
+        "BGM オルゴール|BGM をオン|1曲リピート|曲を選択|きよしこの夜|ジングルベル|おめでとうクリスマス|もみの木|音量|極小 (12%)|控えめ (25%) [既定]|標準 (45%)|はっきり (70%)|次の曲|" +
+        "デスクトップ遊び|遊びモード (ボスキー Ctrl+Shift+H)|ウィンドウ上端の積雪|雪だるまを召喚|プレゼントを投下|サンタのそりを召喚|雪だるまの着せ替え|雪だるまを全消去|操作: Alt+左ドラッグで雪玉 / 窓移動で落雪 / 撫でる / 霜クリック|" +
+        "積雪をクリア|霜を溶かす|言語 / Language|終了",
+        // 4: 한국어 (ko)
+        "ChristmasSnow 바탕화면 눈 & 서리 효과|일시 정지 / 계속|크리스마스 장식 표시 / 숨기기|불꽃놀이 표시 / 숨기기|서리 효과 표시 / 숨기기|불꽃놀이 쇼 시작|" +
+        "서리 범위|작게|보통 [기본]|크게|극한|" +
+        "눈 내리는 밀도|약한 눈|보통 눈 [기본]|함박눈|폭설|" +
+        "최대 적설 높이|없음 (0 px)|얇게 (8 px)|보통 (14 px) [기본]|두껍게 (24 px)|깊게 (38 px)|매우 깊게 (56 px)|" +
+        "프레임 속도|15 FPS (절전)|24 FPS (시네마틱)|30 FPS (부드럽게) [기본]|60 FPS (고주사율)|" +
+        "배경 음악|배경 음악 켜기|한 곡 반복|곡 선택|고요한 밤 거룩한 밤|징글벨|위 위시 유 어 메리 크리스마스|소나무야|음량|아주 작게 (12%)|부드럽게 (25%) [기본]|보통 (45%)|선명하게 (70%)|다음 곡|" +
+        "데스크톱 놀이|놀이 모드 (보스 키 Ctrl+Shift+H)|창 상단 적설|눈사람 소환|크리스마스 선물 투하|산타 썰매 소환|눈사람 의상 변경|모든 눈사람 지우기|팁: Alt+좌드래그 눈덩이 / 창 이동 눈 낙하 / 쓰다듬기 / 서리 클릭|" +
+        "쌓인 눈 지우기|서리 녹이기|언어 / Language|종료",
+        // 5: Español (es)
+        "ChristmasSnow Nieve y Escarcha de Escritorio|Pausar / Reanudar|Mostrar / Ocultar Decoración|Mostrar / Ocultar Fuegos Artificiales|Mostrar / Ocultar Escarcha|Lanzar Fuegos Artificiales|" +
+        "Alcance de Escarcha|Pequeño|Medio [Predet.]|Grande|Extremo|" +
+        "Densidad de Nieve|Ligera|Media [Predet.]|Intensa|Ventisca|" +
+        "Altura Máx. de Nieve|Sin nieve (0 px)|Fina (8 px)|Media (14 px) [Predet.]|Gruesa (24 px)|Profunda (38 px)|Muy profunda (56 px)|" +
+        "Velocidad (FPS)|15 FPS (Ahorro)|24 FPS (Cine)|30 FPS (Fluido) [Predet.]|60 FPS (Ultra)|" +
+        "Música de Fondo|Activar Música|Repetir Canción|Elegir Canción|Noche de Paz|Jingle Bells|We Wish You a Merry Christmas|O Tannenbaum|Volumen|Susurro (12%)|Suave (25%) [Predet.]|Medio (45%)|Claro (70%)|Siguiente Canción|" +
+        "Juguetes de Escritorio|Activar Juguetes (Tecla Jefe Ctrl+Shift+H)|Nieve en Ventanas|Invocar Muñeco de Nieve|Lanzar Regalo Navideño|Invocar Trineo de Santa|Cambiar Traje|Quitar Muñecos|Tip: Alt+Arrastrar Bola / Mover Ventana / Acariciar / Clic Escarcha|" +
+        "Limpiar Nieve|Derretir Escarcha|Idioma / Language|Salir",
+        // 6: Français (fr)
+        "ChristmasSnow Neige et Givre de Bureau|Pause / Reprendre|Afficher / Masquer Décorations|Afficher / Masquer Feux d'artifice|Afficher / Masquer Givre|Lancer un Feu d'artifice|" +
+        "Étendue du Givre|Petit|Moyen [Défaut]|Grand|Extrême|" +
+        "Densité de Neige|Légère|Moyenne [Défaut]|Forte|Blizzard|" +
+        "Épaisseur Max. Neige|Aucune (0 px)|Fine (8 px)|Moyenne (14 px) [Défaut]|Épaisse (24 px)|Haute (38 px)|Très haute (56 px)|" +
+        "Fréquence (FPS)|15 FPS (Éco)|24 FPS (Cinéma)|30 FPS (Fluide) [Défaut]|60 FPS (Ultra)|" +
+        "Musique de Fond|Activer la Musique|Boucle sur un Titre|Choisir un Titre|Douce Nuit|Vive le Vent|We Wish You a Merry Christmas|Mon Beau Sapin|Volume|Murmure (12%)|Doux (25%) [Défaut]|Moyen (45%)|Clair (70%)|Titre Suivant|" +
+        "Jouets de Bureau|Activer Jouets (Touche Boss Ctrl+Shift+H)|Neige sur Fenêtres|Invoquer un Bonhomme|Larguer un Cadeau|Invoquer le Traîneau|Changer les Tenues|Effacer les Bonshommes|Astuce : Alt+Glisser Boule / Bouger Fenêtre / Caresser / Clic Givre|" +
+        "Balayer la Neige|Faire Fondre le Givre|Langue / Language|Quitter",
+        // 7: Deutsch (de)
+        "ChristmasSnow Desktop-Schnee & Frost|Pause / Fortsetzen|Weihnachtsdeko An / Aus|Feuerwerk An / Aus|Frost-Effekt An / Aus|Feuerwerk starten|" +
+        "Frost-Bereich|Klein|Mittel [Standard]|Groß|Extrem|" +
+        "Schneedichte|Leicht|Mittel [Standard]|Stark|Schneesturm|" +
+        "Max. Schneehöhe|Keiner (0 px)|Dünn (8 px)|Mittel (14 px) [Standard]|Dick (24 px)|Tief (38 px)|Sehr tief (56 px)|" +
+        "Bildrate (FPS)|15 FPS (Sparsam)|24 FPS (Kino)|30 FPS (Flüssig) [Standard]|60 FPS (Ultra)|" +
+        "Hintergrundmusik|Musik aktivieren|Einzeltitel wiederholen|Titel wählen|Stille Nacht|Jingle Bells|We Wish You a Merry Christmas|O Tannenbaum|Lautstärke|Flüstern (12%)|Sanft (25%) [Standard]|Mittel (45%)|Klar (70%)|Nächster Titel|" +
+        "Desktop-Spielerei|Spielerei An (Boss-Taste Ctrl+Shift+H)|Schnee auf Fenstern|Schneemann rufen|Geschenk abwerfen|Weihnachtsschlitten rufen|Outfit wechseln|Schneemänner entfernen|Tipp: Alt+Ziehen Schneeball / Fenster bewegen / Streicheln / Frost klicken|" +
+        "Schnee entfernen|Frost schmelzen|Sprache / Language|Beenden"
+    };
+
     readonly List<ScreenOverlay> overlays = new List<ScreenOverlay>();
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 32 };
     readonly MusicBox music = new MusicBox();
     readonly NotifyIcon tray;
-    readonly CmdItem miPlayMode, miWinSnow, miMusicOn, miMusicLoop;
-    readonly CmdItem[] songItems;
+    CmdItem miPlayMode, miWinSnow, miMusicOn, miMusicLoop;
+    CmdItem[] songItems;
+    int langIdx;
     readonly StringBuilder clsBuf = new StringBuilder(64);
     readonly List<Native.RECT> taskbars = new List<Native.RECT>(4);
     readonly List<IntPtr> taskbarHwnds = new List<IntPtr>(4);
@@ -176,65 +255,28 @@ class SnowApp : ApplicationContext
 
     public void PlayChime(int kind) { music.PlayChime(kind); }
 
+    // 自动识别 Windows 系统界面语言，未匹配语言默认回退 English
+    static int DetectSystemLang()
+    {
+        string n = CultureInfo.CurrentUICulture.Name.ToLowerInvariant();
+        if (n.StartsWith("zh")) return (n.Contains("tw") || n.Contains("hk") || n.Contains("mo") || n.Contains("hant")) ? 1 : 0;
+        if (n.StartsWith("ja")) return 3;
+        if (n.StartsWith("ko")) return 4;
+        if (n.StartsWith("es")) return 5;
+        if (n.StartsWith("fr")) return 6;
+        if (n.StartsWith("de")) return 7;
+        return 2;
+    }
+
     public SnowApp()
     {
         enumWinCb = CollectVisibleWindow;
         Native.GetCursorPos(out prevCur);
+        langIdx = DetectSystemLang();
         Icon appIcon = null;
         try { appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-        tray = new NotifyIcon { Icon = appIcon ?? SystemIcons.Application, Text = "桌面圣诞飘雪与冰冻特效", Visible = true };
-
-        var menu = new ContextMenu();
-        AddCmd(menu, "暂停 / 继续", 1);
-        AddCmd(menu, "显示 / 隐藏圣诞装饰", 2);
-        AddCmd(menu, "显示 / 隐藏烟花特效", 3);
-        AddCmd(menu, "显示 / 隐藏冰冻特效", 4);
-        AddCmd(menu, "放一场烟花", 5);
-
-        menu.MenuItems.Add(BuildRadio("冰冻范围", 6, new[] { "小", "中 [默认]", "大", "极寒" }, new[] { 1.0f, 1.45f, 1.95f, 2.45f }, FrostScale));
-        menu.MenuItems.Add(BuildRadio("飘雪密度", 7, new[] { "小雪 (稀疏)", "中雪 (适中) [默认]", "大雪 (浓密)", "暴雪 (漫天飞雪)" }, new[] { 0.45f, 1.0f, 1.8f, 3.0f }, SnowDensity));
-        menu.MenuItems.Add(BuildRadio("积雪厚度上限", 8, new[] { "无积雪 (0 px)", "薄雪 (8 px)", "适中 (14 px) [默认]", "较厚 (24 px)", "厚雪 (38 px)", "深雪 (56 px)" }, new[] { 0f, 8f, 14f, 24f, 38f, 56f }, MaxSnowBase));
-        menu.MenuItems.Add(BuildRadio("帧率设置", 9, new[] { "15 FPS (极省电)", "24 FPS (电影感)", "30 FPS (流畅) [默认]", "60 FPS (丝滑高刷)" }, new[] { 15f, 24f, 30f, 60f }, TargetFps));
-
-        // 背景音乐子菜单
-        var mMusic = new MenuItem("背景音乐");
-        miMusicOn = AddCmd(mMusic, "开启背景音乐", 10); miMusicOn.Checked = MusicOn;
-        miMusicLoop = AddCmd(mMusic, "单曲循环", 11);
-        var songMenu = new MenuItem("选择曲目");
-        songItems = new CmdItem[MusicBox.SongNames.Length];
-        for (int i = 0; i < songItems.Length; i++)
-        {
-            var si = new CmdItem(MusicBox.SongNames[i], 12, i, OnMenuCmd) { RadioCheck = true, Checked = (i == 0), Group = songItems };
-            songItems[i] = si;
-            songMenu.MenuItems.Add(si);
-        }
-        songMenu.Popup += OnSongMenuPopup;
-        mMusic.MenuItems.Add(songMenu);
-        mMusic.MenuItems.Add(BuildRadio("音量大小", 13, new[] { "极轻 (12%)", "轻柔 (25%) [默认]", "适中 (45%)", "清晰 (70%)" }, new[] { 0.11f, 0.22f, 0.42f, 0.72f }, MusicVolume));
-        mMusic.MenuItems.Add("-");
-        AddCmd(mMusic, "下一首曲目", 14);
-        menu.MenuItems.Add(mMusic);
-
-        // 摸鱼互动玩法子菜单
-        var mPlay = new MenuItem("摸鱼玩法");
-        miPlayMode = AddCmd(mPlay, "开启摸鱼玩法 (老板键 Ctrl+Shift+H)", 15); miPlayMode.Checked = PlayMode;
-        miWinSnow = AddCmd(mPlay, "窗口顶边积雪", 16); miWinSnow.Checked = ShowWinSnow;
-        mPlay.MenuItems.Add("-");
-        AddCmd(mPlay, "召唤一只小雪人", 17);
-        AddCmd(mPlay, "投放圣诞礼盒", 18);
-        AddCmd(mPlay, "召唤圣诞老人雪橇", 19);
-        AddCmd(mPlay, "给雪人换装", 20);
-        AddCmd(mPlay, "清空所有雪人", 21);
-        mPlay.MenuItems.Add("-");
-        mPlay.MenuItems.Add(new MenuItem("玩法：Alt+左键打雪球 / 拖窗抖落边雪 / 抚摸雪人 / 敲冰霜") { Enabled = false });
-        menu.MenuItems.Add(mPlay);
-
-        AddCmd(menu, "清除积雪", 22);
-        AddCmd(menu, "融化冰霜", 23);
-        menu.MenuItems.Add("-");
-        AddCmd(menu, "退出", 24);
-
-        tray.ContextMenu = menu;
+        tray = new NotifyIcon { Icon = appIcon ?? SystemIcons.Application, Visible = true };
+        ApplyLanguage(langIdx);
         tray.DoubleClick += OnTrayDoubleClick;
 
         SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
@@ -250,6 +292,70 @@ class SnowApp : ApplicationContext
         timer.Start();
     }
 
+    // 实时切换界面语言并重建托盘菜单（保留全部当前开关/参数勾选状态，零句柄泄漏）
+    void ApplyLanguage(int idx)
+    {
+        langIdx = Native.Clamp(idx, 0, LangRaw.Length - 1);
+        string[] L = LangRaw[langIdx].Split('|');
+        tray.Text = L[0].Length > 63 ? L[0].Substring(0, 63) : L[0];
+
+        var menu = new ContextMenu();
+        AddCmd(menu, L[1], 1);
+        AddCmd(menu, L[2], 2);
+        AddCmd(menu, L[3], 3);
+        AddCmd(menu, L[4], 4);
+        AddCmd(menu, L[5], 5);
+
+        menu.MenuItems.Add(BuildRadio(L[6], 6, L, 7, new[] { 1.0f, 1.45f, 1.95f, 2.45f }, FrostScale));
+        menu.MenuItems.Add(BuildRadio(L[11], 7, L, 12, new[] { 0.45f, 1.0f, 1.8f, 3.0f }, SnowDensity));
+        menu.MenuItems.Add(BuildRadio(L[16], 8, L, 17, new[] { 0f, 8f, 14f, 24f, 38f, 56f }, MaxSnowBase));
+        menu.MenuItems.Add(BuildRadio(L[23], 9, L, 24, new[] { 15f, 24f, 30f, 60f }, TargetFps));
+
+        // 背景音乐子菜单
+        var mMusic = new MenuItem(L[28]);
+        miMusicOn = AddCmd(mMusic, L[29], 10); miMusicOn.Checked = MusicOn;
+        miMusicLoop = AddCmd(mMusic, L[30], 11); miMusicLoop.Checked = music.SingleLoop;
+        var songMenu = new MenuItem(L[31]);
+        songItems = new CmdItem[4];
+        int curSong = music.CurrentSongIndex;
+        for (int i = 0; i < 4; i++)
+        {
+            var si = new CmdItem(L[32 + i], 12, i, OnMenuCmd) { RadioCheck = true, Checked = (i == curSong), Group = songItems };
+            songItems[i] = si;
+            songMenu.MenuItems.Add(si);
+        }
+        songMenu.Popup += OnSongMenuPopup;
+        mMusic.MenuItems.Add(songMenu);
+        mMusic.MenuItems.Add(BuildRadio(L[36], 13, L, 37, new[] { 0.11f, 0.22f, 0.42f, 0.72f }, MusicVolume));
+        mMusic.MenuItems.Add("-");
+        AddCmd(mMusic, L[41], 14);
+        menu.MenuItems.Add(mMusic);
+
+        // 摸鱼互动玩法子菜单
+        var mPlay = new MenuItem(L[42]);
+        miPlayMode = AddCmd(mPlay, L[43], 15); miPlayMode.Checked = PlayMode;
+        miWinSnow = AddCmd(mPlay, L[44], 16); miWinSnow.Checked = ShowWinSnow;
+        mPlay.MenuItems.Add("-");
+        AddCmd(mPlay, L[45], 17);
+        AddCmd(mPlay, L[46], 18);
+        AddCmd(mPlay, L[47], 19);
+        AddCmd(mPlay, L[48], 20);
+        AddCmd(mPlay, L[49], 21);
+        mPlay.MenuItems.Add("-");
+        mPlay.MenuItems.Add(new MenuItem(L[50]) { Enabled = false });
+        menu.MenuItems.Add(mPlay);
+
+        AddCmd(menu, L[51], 22);
+        AddCmd(menu, L[52], 23);
+        menu.MenuItems.Add(BuildRadio(L[53], 25, LangNames, 0, new[] { 0f, 1f, 2f, 3f, 4f, 5f, 6f, 7f }, langIdx));
+        menu.MenuItems.Add("-");
+        AddCmd(menu, L[54], 24);
+
+        var old = tray.ContextMenu;
+        tray.ContextMenu = menu;
+        if (old != null) old.Dispose();
+    }
+
     CmdItem AddCmd(Menu parent, string text, byte cmd)
     {
         var mi = new CmdItem(text, cmd, 0f, OnMenuCmd);
@@ -257,13 +363,13 @@ class SnowApp : ApplicationContext
         return mi;
     }
 
-    MenuItem BuildRadio(string title, byte cmd, string[] labels, float[] vals, float initial)
+    MenuItem BuildRadio(string title, byte cmd, string[] labels, int off, float[] vals, float initial)
     {
         var parent = new MenuItem(title);
-        var grp = new CmdItem[labels.Length];
-        for (int i = 0; i < labels.Length; i++)
+        var grp = new CmdItem[vals.Length];
+        for (int i = 0; i < vals.Length; i++)
         {
-            var mi = new CmdItem(labels[i], cmd, vals[i], OnMenuCmd) { RadioCheck = true, Checked = Math.Abs(vals[i] - initial) < 0.02f, Group = grp };
+            var mi = new CmdItem(labels[off + i], cmd, vals[i], OnMenuCmd) { RadioCheck = true, Checked = Math.Abs(vals[i] - initial) < 0.02f, Group = grp };
             grp[i] = mi;
             parent.MenuItems.Add(mi);
         }
@@ -308,6 +414,7 @@ class SnowApp : ApplicationContext
             case 16: ShowWinSnow = !ShowWinSnow; miWinSnow.Checked = ShowWinSnow; break;
             case 17: case 18: case 19: case 20: if (!PlayMode) TogglePlayMode(); break;
             case 24: ExitThread(); return;
+            case 25: ApplyLanguage((int)v); return;
         }
         for (int i = 0; i < overlays.Count; i++) overlays[i].RunCmd(cmd, v);
         if (cmd == 6) GC.Collect(1, GCCollectionMode.Optimized);
@@ -2455,7 +2562,6 @@ unsafe class ScreenOverlay : Form
 // ============================================================================
 unsafe class MusicBox : IDisposable
 {
-    public static readonly string[] SongNames = { "《平安夜》", "《铃儿响叮当》", "《祝你圣诞快乐》", "《圣诞树》" };
     const int SampleRate = 22050, BufFrames = 4096, BufCount = 3, LutSize = Native.LutSize, LutMask = Native.LutMask;
     const uint CALLBACK_EVENT = 0x00050000u, WHDR_DONE = 0x00000001u;
 
