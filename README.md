@@ -1,12 +1,12 @@
 # ❄️ ChristmasSnow — 极简 Windows 桌面圣诞飘雪、自然冰霜、摸鱼雪人与八音盒特效
 
 ![Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square&logo=windows)
-![Size](https://img.shields.io/badge/Size-103%20KB-2EA44F?style=flat-square)
-![Languages](https://img.shields.io/badge/Languages-8-purple?style=flat-square)
+![Size](https://img.shields.io/badge/Size-105%20KB-2EA44F?style=flat-square)
+![Languages](https://img.shields.io/badge/Languages-8%20(9%20Locales)-purple?style=flat-square)
 ![Dependency](https://img.shields.io/badge/Dependencies-Zero-blue?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-orange?style=flat-square)
 
-一个**单文件仅 103 KB、零外部依赖、支持八国语言、超低资源占用**的 Windows 桌面圣诞氛围与上班摸鱼互动程序。  
+一个**单文件仅 105 KB、零外部依赖、多语言支持、超低资源占用**的 Windows 桌面圣诞氛围与上班摸鱼互动程序。  
 使用系统自带 `.NET Framework 4.x` 与 Win32 原生 API（`UpdateLayeredWindow` + `DIBSection` + `DWM` + `winmm`）编写，支持**多显示器**、**多窗口顶边积雪（不选中也能积雪、拖窗边缘掉雪并落到底部成堆）**、**桌面活雪人与 `Alt+左键` 雪球弹弓**、**四边全屏自然冰霜**、**互动烟花**以及**内置轻柔八音盒背景音乐**，完全鼠标穿透、不抢焦点、一键老板键瞬隐。
 
 <p align="center">
@@ -46,8 +46,8 @@
   - 内置 4 首经典圣诞公共领域曲目：《平安夜》、《铃儿响叮当》、《祝你圣诞快乐》、《圣诞树》。
   - 支持开关、**单曲循环**、选曲、切歌与 4 档轻柔音量；检测到全屏视频/游戏或暂停时自动平滑淡出并 0% CPU 休眠。
 
-- **🌐 内置八国语言自动适配与热切换**
-  - 内置 `简体中文 / 繁體中文 / English / 日本語 / 한국어 / Español / Français / Deutsch` 全套界面本地化。
+- **🌐 内置多语言自动适配与热切换**
+  - 内置 8 种语言（9 种界面选项）：`简体中文` / `繁體中文` / `English` / `日本語` / `한국어` / `Español` / `Français` / `Deutsch` / `Русский`（中文简繁 + 英、日、韩、西、法、德、俄）。
   - 启动时自动跟随 Windows 系统界面语言（其他语区默认回退 English），也可在托盘菜单 **语言 / Language** 中随时实时切换且零句柄泄漏。
 
 - **⚡ 极致轻量与零打扰**
@@ -60,7 +60,7 @@
 ## 🚀 快速使用
 
 ### 方式一：直接下载运行（推荐）
-前往右侧 **[Releases](../../releases)** 或 **[itch.io 商店页](https://taichicat-miao.itch.io/christmassnow)** 下载编译好的 `ChristmasSnow.exe`（仅 103 KB），双击即可运行。
+前往右侧 **[Releases](../../releases)** 或 **[itch.io 商店页](https://taichicat-miao.itch.io/christmassnow)** 下载编译好的 `ChristmasSnow.exe`（仅 105 KB），双击即可运行。
 
 > **关于 Windows SmartScreen 提示**：由于独立编译的小工具未购买商业代码签名证书，首次运行可能弹出“Windows 已保护你的电脑”，点击 **“更多信息 → 仍要运行”** 即可；你也可以采用下方方式二直接从源码 1 秒自编译，完全透明放心。
 
@@ -98,7 +98,7 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /
 | 摸鱼玩法 | 开关与老板键 `Ctrl+Shift+H` / 窗口顶边积雪 / 召唤雪人 / 投放礼盒 / 召唤圣诞雪橇 / 给雪人换装 / 清空雪人 |
 | 清除积雪 | 从右向左触发魔法粒子波并平滑清空积雪 |
 | 融化冰霜 | 立即融化当前冰霜并重新缓慢结霜 |
-| 语言 / Language | 实时切换 8 国界面语言（中/繁/英/日/韩/西/法/德） |
+| 语言 / Language | 实时切换多语言界面（中文简繁 / 英 / 日 / 韩 / 西 / 法 / 德 / 俄） |
 
 ---
 

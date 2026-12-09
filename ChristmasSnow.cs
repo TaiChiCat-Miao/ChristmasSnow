@@ -154,8 +154,8 @@ class SnowApp : ApplicationContext
     public float MaxSnowBase = 14f, FrostScale = 1.45f, SnowDensity = 1.0f, MusicVolume = 0.22f;
     public int TargetFps = 30;
 
-    // 八国语言紧凑本地化表（简体中文/繁體中文/English/日本語/한국어/Español/Français/Deutsch，单串压缩零 IL 膨胀）
-    static readonly string[] LangNames = { "简体中文", "繁體中文", "English", "日本語", "한국어", "Español", "Français", "Deutsch" };
+    // 多语言紧凑本地化表（中文[简/繁]、英、日、韩、西、法、德、俄，单串压缩零 IL 膨胀）
+    static readonly string[] LangNames = { "简体中文", "繁體中文", "English", "日本語", "한국어", "Español", "Français", "Deutsch", "Русский" };
     static readonly string[] LangRaw = {
         // 0: 简体中文 (zh-CN)
         "桌面圣诞飘雪与冰冻特效|暂停 / 继续|显示 / 隐藏圣诞装饰|显示 / 隐藏烟花特效|显示 / 隐藏冰冻特效|放一场烟花|" +
@@ -228,7 +228,16 @@ class SnowApp : ApplicationContext
         "Bildrate (FPS)|15 FPS (Sparsam)|24 FPS (Kino)|30 FPS (Flüssig) [Standard]|60 FPS (Ultra)|" +
         "Hintergrundmusik|Musik aktivieren|Einzeltitel wiederholen|Titel wählen|Stille Nacht|Jingle Bells|We Wish You a Merry Christmas|O Tannenbaum|Lautstärke|Flüstern (12%)|Sanft (25%) [Standard]|Mittel (45%)|Klar (70%)|Nächster Titel|" +
         "Desktop-Spielerei|Spielerei An (Boss-Taste Ctrl+Shift+H)|Schnee auf Fenstern|Schneemann rufen|Geschenk abwerfen|Weihnachtsschlitten rufen|Outfit wechseln|Schneemänner entfernen|Tipp: Alt+Ziehen Schneeball / Fenster bewegen / Streicheln / Frost klicken|" +
-        "Schnee entfernen|Frost schmelzen|Sprache / Language|Beenden"
+        "Schnee entfernen|Frost schmelzen|Sprache / Language|Beenden",
+        // 8: Русский (ru)
+        "ChristmasSnow Снег и иней на рабочем столе|Пауза / Продолжить|Показать / Скрыть декор|Показать / Скрыть фейерверк|Показать / Скрыть иней|Запустить фейерверк|" +
+        "Область инея|Малая|Средняя [По умолч.]|Большая|Экстрим|" +
+        "Плотность снега|Слабый|Средний [По умолч.]|Сильный|Метель|" +
+        "Макс. высота снега|Без снега (0 px)|Тонкий (8 px)|Средний (14 px) [По умолч.]|Толстый (24 px)|Глубокий (38 px)|Очень глубокий (56 px)|" +
+        "Частота кадров|15 FPS (Эко)|24 FPS (Кино)|30 FPS (Плавно) [По умолч.]|60 FPS (Ультра)|" +
+        "Фоновая музыка|Включить музыку|Повтор трека|Выбрать трек|Тихая ночь|Jingle Bells|We Wish You a Merry Christmas|O Tannenbaum|Громкость|Шёпот (12%)|Тихо (25%) [По умолч.]|Средне (45%)|Ясно (70%)|Следующий трек|" +
+        "Игрушки на рабочем столе|Включить игрушки (Босс-клавиша Ctrl+Shift+H)|Снег на окнах|Призвать снеговика|Сбросить подарок|Призвать сани Санты|Сменить наряд снеговиков|Убрать всех снеговиков|Совет: Alt+ЛКМ снежок / Перетащить окно / Погладить / Клик по инею|" +
+        "Очистить снег|Растопить иней|Язык / Language|Выход"
     };
 
     readonly List<ScreenOverlay> overlays = new List<ScreenOverlay>();
@@ -265,6 +274,7 @@ class SnowApp : ApplicationContext
         if (n.StartsWith("es")) return 5;
         if (n.StartsWith("fr")) return 6;
         if (n.StartsWith("de")) return 7;
+        if (n.StartsWith("ru")) return 8;
         return 2;
     }
 
@@ -347,7 +357,7 @@ class SnowApp : ApplicationContext
 
         AddCmd(menu, L[51], 22);
         AddCmd(menu, L[52], 23);
-        menu.MenuItems.Add(BuildRadio(L[53], 25, LangNames, 0, new[] { 0f, 1f, 2f, 3f, 4f, 5f, 6f, 7f }, langIdx));
+        menu.MenuItems.Add(BuildRadio(L[53], 25, LangNames, 0, new[] { 0f, 1f, 2f, 3f, 4f, 5f, 6f, 7f, 8f }, langIdx));
         menu.MenuItems.Add("-");
         AddCmd(menu, L[54], 24);
 
